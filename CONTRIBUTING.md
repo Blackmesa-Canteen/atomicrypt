@@ -12,7 +12,7 @@ Work inside a toolbox or distrobox container (Fedora), not on the host:
 ```sh
 toolbox create atomicrypt-dev && toolbox enter atomicrypt-dev   # or distrobox
 sudo dnf install golang make cryptsetup systemd-cryptsetup \
-    swtpm swtpm-tools tpm2-tools
+    swtpm swtpm-tools tpm2-tools cracklib-dicts
 ```
 
 Go 1.26 is required (see `go.mod`). Then:
