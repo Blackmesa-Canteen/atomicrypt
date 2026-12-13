@@ -468,11 +468,43 @@ def g_datadisk_missing(root_secret):
         log("data disk re-attached (config)")
 
 
+# --------------------------------------------------------------- datadisk create gates (v0.3)
+
+@gate("datadisk create refuses the system disk and a disk with a signature")
+def g_create_refusals():
+    for dev in ("/dev/vda", "/dev/vda3"):
+        r = ssh(f"atomicrypt datadisk create {dev}", check=False)
+        assert r.returncode == 2, f"{dev}: exit {r.returncode}\n{r.stdout[-800:]}{r.stderr[-800:]}"
+    ssh(f"mkfs.btrfs -f -q {DATA_DEV}")  # lab setup: a file system signature
+    r = ssh(f"atomicrypt datadisk create {DATA_DEV}", check=False)
+    assert r.returncode == 2, f"signature not refused: exit {r.returncode}"
+    assert "not blank" in r.stdout + r.stderr, r.stdout[-800:]
+    ssh(f"wipefs -a -q {DATA_DEV}")  # lab setup: blank again
+    log("refusals as expected; data disk wiped for the next gate")
+
+
+@gate("datadisk create on a blank disk (typed passphrase, size confirmation)")
+def g_create():
+    size = ssh(f"lsblk -bdno SIZE {DATA_DEV}").stdout.strip()
+    code, out = run_atomicrypt(f"datadisk create {DATA_DEV}", [
+        CONFIRM,
+        (r"type its size in bytes[^\n]*: ", size),
+        (P_ENTER_PASS, DATA_PASS),   # luksFormat: new passphrase
+        (P_VERIFY_PASS, DATA_PASS),  # and again
+        (P_ENTER_PASS, DATA_PASS),   # verify step
+    ])
+    assert code == 0, f"exit {code}\n{out[-2000:]}"
+    slots = ssh(f"cryptsetup luksDump --dump-json-metadata {DATA_DEV}").stdout
+    keyslots = json.loads(slots)["keyslots"]
+    assert list(keyslots) == ["0"], f"keyslots {list(keyslots)}"
+    log(f"created LUKS2 on {DATA_DEV}, UUID {data_uuid()}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", required=True)
     ap.add_argument("--initial", default=os.environ.get("ATOMICRYPT_LAB_PASSPHRASE", "labpass-old"))
-    ap.add_argument("--gates", choices=["v01", "datadisk", "datadisk-missing"], default="v01")
+    ap.add_argument("--gates", choices=["v01", "datadisk", "datadisk-missing", "create"], default="v01")
     args = ap.parse_args()
 
     boot(args.initial, "passphrase")
@@ -484,6 +516,11 @@ def main():
     try:
         if args.gates == "datadisk-missing":  # rerun the last gate on the current VM state
             g_datadisk_missing(args.initial)
+            return 0 if all(r == "PASS" for _, r, _ in RESULTS) else 1
+        if args.gates == "create":  # create, then auto-unlock it and reboot
+            g_create_refusals()
+            g_create()
+            g_datadisk_a(args.initial)
             return 0 if all(r == "PASS" for _, r, _ in RESULTS) else 1
         if args.gates == "datadisk":
             format_data_disk()

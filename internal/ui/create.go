@@ -97,6 +97,7 @@ func (u *UI) confirmDeviceLines(dev string, c *plan.Create) (bool, error) {
 			return false, err
 		}
 		if strings.TrimSpace(line) == c.Confirm {
+			u.Settle()
 			return true, nil
 		}
 		u.println(msgConfirmDevBad)
@@ -132,12 +133,13 @@ func (u *UI) confirmDeviceForm(ctx context.Context, dev string, c *plan.Create) 
 	}
 	var s string
 	in := huh.NewInput().Title(title).Value(&s).Validate(validate)
-	if err := huh.NewForm(huh.NewGroup(in)).RunWithContext(ctx); err != nil {
+	if err := u.runForm(ctx, huh.NewForm(huh.NewGroup(in))); err != nil {
 		if errors.Is(err, huh.ErrUserAborted) || errors.Is(err, context.Canceled) {
 			return false, nil
 		}
 		return false, err
 	}
+	u.Settle()
 	return matched, nil
 }
 
