@@ -33,7 +33,7 @@ func TestMain(m *testing.M) {
 	binPath = filepath.Join(dir, "atomicrypt")
 	root, err := moduleRoot()
 	if err == nil {
-		cmd := exec.Command("go", "build", "-tags", "integration", "-o", binPath, "./cmd/atomicrypt")
+		cmd := exec.Command("go", "build", "-buildvcs=false", "-tags", "integration", "-o", binPath, "./cmd/atomicrypt") // no VCS stamp: CI containers may not trust the checkout
 		cmd.Dir = root
 		var out []byte
 		if out, err = cmd.CombinedOutput(); err != nil {
