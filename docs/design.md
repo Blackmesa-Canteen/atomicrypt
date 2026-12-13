@@ -1,10 +1,10 @@
 # atomicrypt — Design
 
 Status: draft v0.2 (2026-12-13), revised after adversarial review ·
-Prototype: `../luks-passphrase/*.sh`
+Prototype: [`../prototype/*.sh`](../prototype/)
 
 atomicrypt manages LUKS2 unlock methods on systemd-based Linux, Fedora Atomic
-first: passphrase rotation, TPM2+PIN, recovery keys and (later) keyfile
+first: passphrase rotation, TPM2+PIN, recovery keys and keyfile
 auto-unlock for data disks. Every change is atomic in the user-visible sense:
 it completes and is verified, or the volume is left as it was.
 
@@ -41,8 +41,9 @@ records and explains them.
 
 | Release | Commands | Interface |
 |---|---|---|
-| **v0.1** | `status [--json]`, `passphrase change [--generate]`, `recovery add`, `tpm enroll`, `tpm change-pin` | CLI with guided huh prompts; accessible line mode |
+| **v0.1** | `status [--json]`, `passphrase change [--generate]`, `recovery add`, `tpm enroll`, `tpm change-pin`, `resume [--clear]` | CLI with guided huh prompts; accessible line mode |
 | v0.2 | `datadisk auto-unlock` (§5.5); full-screen dashboard (§6.1) | CLI + TUI |
+| v0.3 | `datadisk create`: format an empty, non-system disk as LUKS2, then `auto-unlock`. Needs its own approved design first (§1 non-goal); planned guards: refuse any partition table, filesystem or signature, the system disk and anything mounted or in use; typed confirmation of the disk's serial and size | CLI + TUI |
 | later | translations (zh-CN first), COPR / Fedora package, Universal Blue `ujust` recipe | — |
 
 Single-maintainer rule: a release ships only when its release-gate tests (§8.2)
@@ -102,7 +103,9 @@ written and fsynced to `/var/lib/atomicrypt/pending.json` (operation, device
 UUID, step, slots involved, rollback/finish command; never secrets). On
 failure before the removal step → automatic rollback. On failure after →
 stop, keep the record. `status` and `atomicrypt resume` detect a leftover
-record after a crash or power loss, show the state and offer finish or revert.
+record after a crash or power loss and show the state with the commands to
+finish or revert; `resume --clear` removes the record after confirmation.
+atomicrypt never runs the finish or revert itself.
 
 **I8 — Secret hygiene (best effort, stated honestly).**
 - Typed secrets (current passphrase, PIN, the new passphrase in verification)
@@ -117,7 +120,7 @@ record after a crash or power loss, show the state and offer finish or revert.
   warned that the secret will be spoken.
 - Never in argv, environment, files (except the data-disk keyfile itself),
   logs or the intent record.
-- Process: `mlockall(MCL_CURRENT|MCL_FUTURE)`, `PR_SET_DUMPABLE=0`,
+- Process: `mlockall(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT)` (a failure only warns), `PR_SET_DUMPABLE=0`,
   `RLIMIT_CORE=0`, `umask 077`. Go's runtime may still copy memory; the
   threat model says so.
 
@@ -133,7 +136,7 @@ lines always have `nofail`. `/etc/fstab` is never edited.
 
 **I11 — Environment.** Refuse inside containers (toolbox, distrobox, podman)
 with a `host-spawn` hint. Require root. Run tools by absolute path; environment
-reduced to `PATH=/usr/sbin:/usr/bin`, `LC_ALL=C`, `TERM`; all `SYSTEMD_*` and
+reduced to `PATH=/usr/sbin:/usr/bin`, `LC_ALL=C.UTF-8`, `TERM`; all `SYSTEMD_*` and
 `CRYPTSETUP_*` variables removed. Warn if the atomicrypt binary or any parent
 directory is writable by a non-root user. A global `flock` on
 `/run/atomicrypt.lock` serialises atomicrypt runs; I6 catches other tools.
@@ -276,7 +279,10 @@ accessible mode or with `--yes`, refuse and list them.
 (passphrase or recovery key: `luksAddKey` needs one typed); no free keyslot;
 the keyfile path already exists (hint: the `rm` command, after checking it);
 `/etc/cryptsetup-keys.d` exists but is not a root-owned directory without
-group/other write; any crypttab situation not listed below.
+group/other write; any crypttab situation not listed below; a device lsblk
+does not list as LUKS (it cannot be told apart from the system disk);
+another LUKS device with the same UUID; a header UUID that differs from
+lsblk's.
 
 **Name.** The crypttab name of an existing matching line, else the active
 mapper name, else `luks-<UUID>`. If an existing line's name and the active
@@ -324,7 +330,7 @@ prove: the unlock at next boot (release gate).
 
 Not in v0.2: formatting disks, editing fstab, migrating GNOME Disks'
 `/etc/luks-keys` or KDE/KWallet setups (a KWallet-remembered passphrase keeps
-working), undo command, TUI dashboard.
+working), undo command.
 
 ## 6. User experience
 
@@ -339,7 +345,7 @@ working), undo command, TUI dashboard.
   4 interrupted, intent record kept (see `atomicrypt resume`).
 - Audit log `/var/log/atomicrypt.log`: timestamp, device UUID, step, command
   (no secrets), exit status.
-- English in v0.1; all strings in one package for later translation.
+- English only; user-facing strings live in `internal/ui` for later translation.
 
 ### 6.1 Dashboard (v0.2)
 
@@ -347,7 +353,7 @@ A thin full-screen view over the same engine; it adds no safety logic.
 
 - **Start:** `atomicrypt` with no subcommand, when stdin and stdout are
   terminals and line mode is not requested. Otherwise (pipe, `--accessible`,
-  `ACCESSIBLE=1`) it prints the help as before. Requires root and the same
+  `ACCESSIBLE=1`, `TERM=dumb`) it prints the help as before. Requires root and the same
   environment checks as every other command (I11).
 - **Layout:** left, the LUKS volumes (system disk / data disk, active mapper);
   right, the selected volume's status — the same report as `status`: slots,
@@ -374,9 +380,9 @@ Go, static binary (`CGO_ENABLED=0`).
 | Need | Choice |
 |---|---|
 | Prompts (v0.1) | huh v2 (`charm.land/huh/v2`), accessible mode |
-| TUI (v0.2) | Bubble Tea v2, Bubbles v2, Lip Gloss v2; `tea.ExecProcess` for TTY hand-off |
+| TUI (v0.2) | Bubble Tea v2, Lip Gloss v2; for each action the program quits, the CLI flow runs on the normal terminal, and the dashboard restarts afterwards |
 | CLI | `spf13/cobra` |
-| Tests | `testing`, `pgregory.net/rapid`, `rogpeppe/go-internal/testscript`, `charmbracelet/x/exp/teatest/v2` (v0.2) |
+| Tests | `testing`, `pgregory.net/rapid`, `creack/pty` (integration), `charmbracelet/x/exp/teatest/v2` (v0.2) |
 | System calls | `golang.org/x/sys/unix` (mlockall, prctl, flock) |
 
 No crypto or TPM libraries. TPM facts via `systemd-analyze` and optional
@@ -398,9 +404,9 @@ internal/execute/    step runner, intent journal, expected-state checks,
 internal/runner/     exec abstraction: absolute paths, clean env, TTY hand-off,
                      fd-3 secrets; fake runner for tests
 internal/secret/     generators, zeroing, mlock helpers
+internal/status/     status report and findings
 internal/sysconf/    crypttab/fstab (v0.2)
-internal/ui/         prompts and plan rendering; tui/ dashboard (v0.2)
-internal/msg/        user-facing strings
+internal/ui/         prompts, plan rendering, user-facing strings; tui/ dashboard (v0.2)
 ```
 
 ### 7.3 Planner
@@ -444,7 +450,7 @@ use of `pcrlock.json` and signed-policy files (man page, systemd 262).
 | Property | Random states × requests: no plan breaches I4/I6; plans reach the requested state | CI (`rapid`) |
 | Fault injection | Fake runner fails or "loses power" at every step → rollback or correct intent record | CI |
 | argv golden | Every step's exact argv and fd/stdin wiring | CI |
-| CLI | `testscript` with stub binaries: plans, refusals, exit codes | CI |
+| CLI | Go tests in `cmd/atomicrypt` with a fake runner, plus PTY tests in `test/integration`: plans, refusals, exit codes | CI |
 | Integration | Real `cryptsetup` on 32 MiB LUKS2 file images (pbkdf2, 1000 iter) | CI (Fedora container) |
 | Crash | SIGKILL atomicrypt and cryptsetup mid-step on file images → `status`/`resume` recover | CI |
 | TPM (enroll) | swtpm socket + explicit `--tpm2-device=swtpm:path=…`, unprivileged: enroll, change-pin, token JSON, planted `pcrlock.json` ignored, DA counter via `tpm2_getcap -T swtpm:…` | CI |

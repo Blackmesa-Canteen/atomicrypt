@@ -16,7 +16,7 @@ In scope:
 - Bypasses of the safety invariants in [docs/design.md](docs/design.md) section 3
   (for example removing the last proven human unlock method).
 - Leaking secrets (passphrases, PINs, recovery keys, generated keys) through
-  argv, environment, files, logs or core dumps.
+  argv, environment, files (except a data-disk key file, by design), logs or core dumps.
 - Privilege escalation through the binary, its environment handling, or its
   release and install path.
 - Tampering with release artifacts or their signatures and attestations.
@@ -28,5 +28,4 @@ limits of TPM2+PIN with an unsigned boot chain. Vulnerabilities in
 
 ## Supported versions
 
-Only the latest released version receives fixes. While the project is
-pre-release (before v0.1.0) there are no supported versions.
+Only the latest released version receives fixes.

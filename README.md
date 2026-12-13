@@ -1,6 +1,6 @@
 # atomicrypt
 
-Safely manage LUKS2 unlock methods (passphrase, recovery key, TPM2+PIN) on Fedora Atomic and other systemd-based Linux.
+**Change disk-encryption passphrases, TPM2 PINs and data-disk auto-unlock on Linux without locking yourself out.**
 
 [![CI](https://github.com/Blackmesa-Canteen/atomicrypt/actions/workflows/ci.yml/badge.svg)](https://github.com/Blackmesa-Canteen/atomicrypt/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Blackmesa-Canteen/atomicrypt/badge)](https://scorecard.dev/viewer/?uri=github.com/Blackmesa-Canteen/atomicrypt)
@@ -8,71 +8,90 @@ Safely manage LUKS2 unlock methods (passphrase, recovery key, TPM2+PIN) on Fedor
 [![Go version](https://img.shields.io/github/go-mod/go-version/Blackmesa-Canteen/atomicrypt)](go.mod)
 [![Release](https://img.shields.io/github/v/release/Blackmesa-Canteen/atomicrypt?include_prereleases)](https://github.com/Blackmesa-Canteen/atomicrypt/releases/latest)
 
-**Status: pre-release, v0.1 in development.**
+atomicrypt is a command-line tool and terminal dashboard for Linux machines encrypted with LUKS2 and booted with systemd. It is built first for Fedora Atomic desktops (Silverblue, Kinoite, Aurora, Bluefin, Bazzite).
 
-## Why
+It runs `cryptsetup` and `systemd-cryptenroll` for you. Before every change it shows you the plan. It then tests the new unlock method with the secret you will actually type, and removes the old one only after that test passes.
 
-- **Add, verify, remove.** A new unlock method is created and proven with the secret you will really type before the old one is touched.
-- **A proven human fallback.** No operation removes or replaces a method unless a passphrase or recovery key was typed successfully in the same run.
-- **No home-made crypto.** It only plans, orders and verifies calls to `cryptsetup` and `systemd-cryptenroll`.
-- **Fedora Atomic first.** Aware of ostree deployments, initramfs contents and boot keymaps.
+![Dashboard: enabling boot-time unlock for a data disk](docs/demo/dashboard.gif)
 
-## Features
+## What it does
 
-- `status [--json]`: read-only report of volumes, keyslots, TPM, boot integration and findings
-- `passphrase change [--generate]`: rotate the passphrase, optionally with a generated one
-- `recovery add`: add a recovery key and prove it was recorded correctly
-- `tpm enroll`: enroll TPM2+PIN
-- `tpm change-pin`: change the TPM2 PIN
-- `datadisk auto-unlock [DEVICE]`: unlock an encrypted data disk (never the system disk) at boot with a key file kept on the encrypted system disk; the passphrase keeps working, and `/etc/crypttab` is only appended to, never rewritten
+| You want to | Command |
+|---|---|
+| See your encrypted disks, keyslots, TPM state and problems (read-only) | `sudo atomicrypt status` |
+| Switch to a strong passphrase, typed by you or generated as easy-to-type words | `sudo atomicrypt passphrase change [--generate]` |
+| Unlock at boot with the TPM2 chip plus a short PIN | `sudo atomicrypt tpm enroll` |
+| Change that PIN | `sudo atomicrypt tpm change-pin` |
+| Add a recovery key | `sudo atomicrypt recovery add` |
+| Unlock an encrypted data disk at boot automatically | `sudo atomicrypt datadisk auto-unlock` |
+| Do any of the above from a full-screen view | `sudo atomicrypt` |
 
-## Install
+Add `--dry-run` to any command to see the plan without changing anything.
 
-Download the archive for your architecture from the [latest release](https://github.com/Blackmesa-Canteen/atomicrypt/releases/latest), then verify it before installing:
+## Why not just run cryptsetup?
+
+You can; atomicrypt runs exactly those commands and shows each one. What it adds is the care that is easy to skip by hand:
+
+- **Add, verify, remove.** The old passphrase or PIN is removed only after the new one has been tested in the same run.
+- **You always keep a way in.** Nothing is removed unless you have typed a working passphrase or recovery key in the same run.
+- **Safe to interrupt.** Each step is recorded before it runs. After a crash or power loss, `atomicrypt resume` shows exactly where it stopped.
+- **Checks what happens at boot.** It warns or refuses when the boot keyboard layout cannot type your passphrase, when you pick unstable TPM measurements (PCRs), or when the TPM is close to locking you out.
+- **No crypto of its own.** All keys are handled by `cryptsetup` and `systemd`.
+
+![CLI: changing the TPM2 PIN](docs/demo/cli.gif)
+
+## Quick start
+
+Download the archive from the [latest release](https://github.com/Blackmesa-Canteen/atomicrypt/releases/latest), verify it, and install it to a root-owned path:
 
 ```sh
 gh attestation verify --owner Blackmesa-Canteen atomicrypt_<version>_linux_amd64.tar.gz
+tar xzf atomicrypt_<version>_linux_amd64.tar.gz
+sudo install -m 0755 atomicrypt /usr/local/bin/
 
-# or, with cosign (keyless), verify the signed checksum file and check the archive against it
+sudo atomicrypt status          # read-only: start here
+```
+
+From a toolbox or distrobox container, run it on the host: `host-spawn sudo atomicrypt ...` (it refuses to run inside a container).
+
+<details>
+<summary>Verify with cosign instead of gh</summary>
+
+```sh
 cosign verify-blob \
   --bundle checksums.txt.sigstore.json \
   --certificate-identity-regexp '^https://github.com/Blackmesa-Canteen/atomicrypt/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   checksums.txt
 sha256sum --ignore-missing -c checksums.txt
-
-tar xzf atomicrypt_<version>_linux_amd64.tar.gz
-sudo install -m 0755 atomicrypt /usr/local/bin/
 ```
+</details>
 
-There is deliberately no Homebrew formula: its prefix is user-writable, which would turn a tool that runs as root into a privilege-escalation path. Install to a root-owned path only.
+There is deliberately no Homebrew formula: its prefix is user-writable, which would turn a tool that runs as root into a privilege-escalation path.
 
-## Usage
+## What it does not do
 
-```sh
-sudo atomicrypt status
-sudo atomicrypt passphrase change --generate
-sudo atomicrypt tpm change-pin
-sudo atomicrypt datadisk auto-unlock /dev/sdb1
-```
-
-Every change shows a plan first. Use `--dry-run` to only print it.
-
-`sudo atomicrypt` with no arguments opens a full-screen dashboard over the same commands.
-
-From a toolbox or distrobox container (atomicrypt refuses to run inside one): `host-spawn sudo atomicrypt ...`
-
-## Safety
-
-Read-only by default, every mutation is planned, confirmed, verified and recorded so an interrupted run can be resumed. See the [safety model](docs/design.md#3-safety-model) and the [threat model](docs/threat-model.md), including what TPM2+PIN does not protect against.
+- Create or remove encryption, or format disks. Use your partition manager or `cryptsetup luksFormat`, then atomicrypt.
+- Edit `/etc/fstab`. `datadisk auto-unlock` only adds a line to `/etc/crypttab` and prints a suggested fstab line.
+- FIDO2 keys, smart cards, signed PCR policies or `systemd-pcrlock`. Existing ones are detected and left alone.
+- Manage fleets or escrow keys.
 
 ## Supported platforms
 
 Requires LUKS2, systemd 253 or newer, and systemd-cryptsetup in the initramfs.
 
-- **Tested end to end** (real reboots, UEFI Secure Boot, vTPM 2.0): Fedora Kinoite 45 in the VM lab (`test/vm/`, `test/e2e/`).
-- **Expected to work, not yet release-tested:** the other Fedora Atomic desktops (Silverblue, Aurora, Bluefin, Bazzite) and Fedora Workstation; reports welcome.
+- **Tested end to end** (real reboots, UEFI Secure Boot, TPM 2.0): Fedora Kinoite 45 in the [VM lab](test/vm/).
+- **Expected to work, not yet release-tested:** the other Fedora Atomic desktops and Fedora Workstation. Reports welcome.
 - **Unsupported:** Ubuntu root-volume TPM2 unlock (initramfs-tools cannot use systemd TPM2 tokens).
+
+**Status: early 0.x releases.** Keep a backup and a recovery key before changing a real disk.
+
+## Documentation
+
+- [Design and safety model](docs/design.md)
+- [Threat model](docs/threat-model.md): what TPM2+PIN does and does not protect against
+- [Release test records](docs/release-gates/)
+- [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md)
 
 ## AI-assisted development
 

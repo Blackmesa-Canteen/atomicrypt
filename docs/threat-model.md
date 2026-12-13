@@ -1,6 +1,6 @@
 # atomicrypt threat model
 
-Status: v0.1 draft. Companion to [design.md](design.md) sections 3 and 11.
+Status: v0.2. Companion to [design.md](design.md) sections 3 and 11.
 
 atomicrypt changes how a LUKS2 volume is unlocked. It does not add new
 cryptography, so this document covers two things: what disk encryption with
@@ -35,7 +35,7 @@ worse.
 
 - **A.** A strong passphrase and TPM2+PIN (with limited guesses) protect data on a lost or stolen powered-off machine.
 - **G.** Lockouts from mistakes during key changes: add-verify-remove, a human method proven in the same run, a durable intent record, crash recovery, a TPM lockout budget, boot keymap and PCR sanity checks.
-- **B, F, plaintext leftovers.** atomicrypt avoids secrets in argv, environment, files, logs and core dumps; runs tools by absolute path with a reduced environment; refuses containers; warns if its binary is user-writable; ships signed, attested, reproducible-flag releases with an SBOM; flags plaintext passphrases left by GUI tools.
+- **B, F, plaintext leftovers.** atomicrypt avoids secrets in argv, environment, files (except the data-disk key file itself, point 6), logs and core dumps; runs tools by absolute path with a reduced environment; refuses containers; warns if its binary is user-writable; ships signed, attested, reproducible-flag releases with an SBOM; flags plaintext passphrases left by GUI tools.
 
 ## Out of scope
 
@@ -52,7 +52,7 @@ worse.
 3. **PCR 7 is meaningful only with Secure Boot on.** atomicrypt refuses it while Secure Boot is off. **PCR 0 changes with firmware updates:** after one, TPM unlock falls back to the passphrase until you run `tpm enroll` again. Keep the passphrase working.
 4. **Rotating a passphrase does not rotate the volume key.** Old header backups still open the volume with the old passphrase. Destroy old backups; re-encrypting is out of scope.
 5. **Deleting a plaintext key file does not erase it** from SSD or copy-on-write storage, and older ostree deployments keep their own `/etc` copy. Only rotating the secret revokes it.
-6. **Data-disk keyfiles are exactly as safe as the root volume.** Anyone who unlocks root can read the keys for the other disks (v0.2).
+6. **Data-disk keyfiles are exactly as safe as the root volume.** Anyone who unlocks root can read the keys for the other disks (v0.2). Deleting such a key file does not revoke it (point 5); removing its keyslot (`cryptsetup luksKillSlot`) does.
 7. **Secret zeroing in Go is best effort.** The runtime may copy memory before it is cleared. atomicrypt holds only generated secrets, locks memory, disables core dumps and clears buffers, but cannot guarantee that no copy exists.
 8. **TPM2 proof at runtime does not prove next boot.** The verify step shows the PIN and token work now, not that PCRs will match after the next boot or update. The first reboot is the real test, and the passphrase prompt is the fallback.
 
