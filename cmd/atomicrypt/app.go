@@ -81,7 +81,7 @@ func (a *app) rootCommand() *cobra.Command {
 		},
 	}
 	f := root.PersistentFlags()
-	f.StringVar(&a.device, "device", "", "LUKS2 block device (default: the only LUKS2 device)")
+	f.StringVar(&a.device, "device", "", "LUKS2 block device (default: the only LUKS2 device; for datadisk, the only one that is not the system disk)")
 	f.BoolVar(&a.dryRun, "dry-run", false, "print the plan and exit without changing anything")
 	f.BoolVar(&a.yes, "yes", false, "skip the plan confirmation (never skips secret prompts or safety checks)")
 	f.BoolVar(&a.accessible, "accessible", false, "plain line mode for screen readers (also ACCESSIBLE=1)")
