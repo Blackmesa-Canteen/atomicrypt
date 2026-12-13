@@ -442,8 +442,17 @@ Stated plainly to users:
 | M6 | TUI dashboard → v0.3 | teatest goldens |
 
 ## 13. Open items (resolve in M1)
-1. Stock Kinoite initramfs: TPM2 token unlock of root without
-   `rpm-ostree initramfs --enable`? (Aurora: works.)
+1. ~~Stock Kinoite initramfs: TPM2 token unlock of root without
+   `rpm-ostree initramfs --enable`?~~ — resolved: the stock Kinoite 45
+   initramfs ships `libcryptsetup-token-systemd-tpm2.so` and the tss2 libs,
+   and has no `etc/vconsole.conf` (boot keymap = kernel default `us` unless
+   `vconsole.keymap=` is on the cmdline).
+11. New (found in the VM lab): systemd-cryptenroll reuses a passphrase cached
+    in the kernel keyring for ~150 s and then does not prompt. Prompt banners
+    must say the prompt may not appear; the I4 floor never relies on it.
+12. New (VM lab): password agents switch the terminal with TCSAFLUSH, so input
+    typed before the switch is discarded. Humans are unaffected; test
+    harnesses must wait for the prompt to settle.
 2. `--tpm2-public-key=` empty accepted by systemd-cryptenroll 262.
 3. `--test-passphrase --token-only --tries=1` prompts for the PIN on a TTY
    with Argon2id tokens; confirm one prompt = one DA failure.

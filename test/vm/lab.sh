@@ -10,7 +10,7 @@
 #   start     boot it (answers the LUKS prompt on the serial console: use
 #             `unlock` from another shell, or scripts in test/e2e)
 #   ssh       ssh into the VM as root (localhost:$SSH_PORT)
-#   snapshot NAME / revert NAME   (VM must be shut off)
+#   save TAG / restore TAG   copy disks, UEFI vars and vTPM state (VM shut off)
 #   stop      graceful shutdown;  kill = hard power-off
 #   destroy   remove the VM and its disks
 #
@@ -55,16 +55,34 @@ create)
         --extra-args "inst.ks=file:/ks.cfg console=ttyS0,115200 inst.text" \
         --serial "tcp,host=127.0.0.1:$SERIAL_PORT,mode=bind,protocol.type=raw" \
         --graphics none --noautoconsole --wait -1
-    echo "lab: install finished; VM is powered off. Next: $0 snapshot fresh"
+    echo "lab: install finished; VM is powered off. Next: $0 save fresh"
     ;;
 start)   "${VIRSH[@]}" start "$NAME" ;;
 stop)    "${VIRSH[@]}" shutdown "$NAME" ;;
 kill)    "${VIRSH[@]}" destroy "$NAME" ;;
 ssh)     shift; exec ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
              -o LogLevel=ERROR -p "$SSH_PORT" root@127.0.0.1 "$@" ;;
-snapshot) "${VIRSH[@]}" snapshot-create-as "$NAME" "${2:?name}" --disk-only=no >/dev/null \
-             || die "snapshot failed (UEFI VMs may need external snapshots; use 'copy')" ;;
-revert)  "${VIRSH[@]}" snapshot-revert "$NAME" "${2:?name}" ;;
+save|restore)
+    # Copy disks + UEFI vars + vTPM state (libvirt internal snapshots do not
+    # support UEFI pflash). VM must be shut off. Uses reflinks when possible.
+    tag=${2:?usage: $0 save|restore TAG}
+    "${VIRSH[@]}" domstate "$NAME" | grep -q 'shut off' || die "shut the VM down first"
+    uuid=$("${VIRSH[@]}" domuuid "$NAME")
+    files=("$HOME/.local/share/libvirt/images/$NAME.qcow2"
+           "$HOME/.local/share/libvirt/images/$NAME-1.qcow2"
+           "$HOME/.config/libvirt/qemu/nvram/${NAME}_VARS.qcow2")
+    tpm="$HOME/.config/libvirt/qemu/swtpm/$uuid"
+    dst="$STATE/saved/$tag"
+    if [[ $1 == save ]]; then
+        rm -rf "$dst"; mkdir -p "$dst"
+        for f in "${files[@]}"; do cp --reflink=auto --sparse=always "$f" "$dst/"; done
+        cp -a "$tpm" "$dst/swtpm"
+    else
+        [[ -d $dst ]] || die "no saved state $tag"
+        for f in "${files[@]}"; do cp --reflink=auto --sparse=always "$dst/$(basename "$f")" "$f"; done
+        rm -rf "$tpm"; cp -a "$dst/swtpm" "$tpm"
+    fi
+    echo "lab: $1 $tag done" ;;
 destroy) "${VIRSH[@]}" destroy "$NAME" 2>/dev/null || true
          "${VIRSH[@]}" undefine "$NAME" --nvram --tpm --remove-all-storage ;;
 *)       sed -n '2,/^$/{s/^# \{0,1\}//;p}' "$0"; exit 1 ;;

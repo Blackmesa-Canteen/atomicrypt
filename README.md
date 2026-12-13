@@ -64,7 +64,11 @@ Read-only by default, every mutation is planned, confirmed, verified and recorde
 
 ## Supported platforms
 
-Tested: Fedora Atomic 45 (Silverblue, Kinoite, and Universal Blue's Aurora, Bluefin, Bazzite) and Fedora Workstation. Requires LUKS2, systemd 253 or newer, and systemd-cryptsetup in the initramfs. Ubuntu cannot unlock a root volume with TPM2 (initramfs-tools) and is unsupported for that.
+Requires LUKS2, systemd 253 or newer, and systemd-cryptsetup in the initramfs.
+
+- **Tested end to end** (real reboots, UEFI Secure Boot, vTPM 2.0): Fedora Kinoite 45 in the VM lab (`test/vm/`, `test/e2e/`).
+- **Expected to work, not yet release-tested:** the other Fedora Atomic desktops (Silverblue, Aurora, Bluefin, Bazzite) and Fedora Workstation; reports welcome.
+- **Unsupported:** Ubuntu root-volume TPM2 unlock (initramfs-tools cannot use systemd TPM2 tokens).
 
 ## AI-assisted development
 
