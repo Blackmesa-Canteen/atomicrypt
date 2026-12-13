@@ -26,3 +26,6 @@ test/vm/OVMF_VARS*.fd
 .vscode/
 *.swp
 .DS_Store
+
+# python
+__pycache__/
