@@ -442,10 +442,18 @@ def g_datadisk_missing(root_secret):
     try:
         boot(root_secret, "passphrase")
         t0 = time.time()
-        r = ssh("systemctl is-active graphical.target", check=False)
-        assert r.stdout.strip() == "active", f"graphical.target {r.stdout.strip()}"
+        # sshd is up before the boot finishes: wait for the boot to settle
+        # (a missing nofail device would block it or end in emergency mode).
+        r = ssh("timeout 300 systemctl is-system-running --wait", check=False, timeout=320)
+        state = r.stdout.strip()
+        log(f"system state {state!r} {time.time() - t0:.0f}s after SSH")
+        assert state in ("running", "degraded"), f"system state {state!r}"
+        if state == "degraded":
+            log("failed units: " + ssh("systemctl --failed --no-legend", check=False).stdout.strip())
+        target = ssh("systemctl get-default").stdout.strip()
+        r = ssh(f"systemctl is-active {target}", check=False)
+        assert r.stdout.strip() == "active", f"default target {target} is {r.stdout.strip()}"
         assert ssh("systemctl is-active emergency.target", check=False).stdout.strip() != "active"
-        log(f"booted without the data disk ({time.time() - t0:.0f}s after SSH)")
     finally:
         ssh("systemctl poweroff", check=False)
         for _ in range(60):
@@ -464,7 +472,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", required=True)
     ap.add_argument("--initial", default=os.environ.get("ATOMICRYPT_LAB_PASSPHRASE", "labpass-old"))
-    ap.add_argument("--gates", choices=["v01", "datadisk"], default="v01")
+    ap.add_argument("--gates", choices=["v01", "datadisk", "datadisk-missing"], default="v01")
     args = ap.parse_args()
 
     boot(args.initial, "passphrase")
@@ -474,6 +482,9 @@ def main():
     ssh("chmod 0755 /usr/local/bin/atomicrypt && atomicrypt version")
 
     try:
+        if args.gates == "datadisk-missing":  # rerun the last gate on the current VM state
+            g_datadisk_missing(args.initial)
+            return 0 if all(r == "PASS" for _, r, _ in RESULTS) else 1
         if args.gates == "datadisk":
             format_data_disk()
             name, out = g_datadisk_a(args.initial)
