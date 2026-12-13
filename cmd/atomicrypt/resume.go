@@ -69,6 +69,6 @@ func (a *app) resumeCmd() *cobra.Command {
 			return nil
 		},
 	}
-	c.Flags().BoolVar(&clearRec, "clearRec", false, "remove the intent record after you confirm you reviewed the state")
+	c.Flags().BoolVar(&clearRec, "clear", false, "remove the intent record after you confirm you reviewed the state")
 	return c
 }
