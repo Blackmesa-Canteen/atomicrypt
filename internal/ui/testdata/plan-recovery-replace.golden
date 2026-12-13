@@ -1,0 +1,32 @@
+
+Plan: recovery-add on /dev/test
+Volume UUID: 11111111-2222-3333-4444-555555555555
+
+Key slots before:
+  SLOT  KIND      TOKEN                    PIN/FORMAT  PCRS  AFTER
+  0     password  -                        -           -     kept
+  1     recovery  systemd-recovery (id 0)  -           -     REMOVED
+
+Key slots after (expected):
+  SLOT  KIND      TOKEN                      PIN/FORMAT  PCRS  BEFORE
+  0     password  -                          -           -     unchanged
+  NEW   recovery  systemd-recovery (id 200)  -           -     NEW
+Slots marked NEW get their number when the step runs.
+
+Steps:
+  1. enroll a new recovery key; systemd-cryptenroll shows it once
+       $ /usr/bin/systemd-cryptenroll --recovery-key /dev/test
+       prompt: your CURRENT disk passphrase or recovery key; then WRITE DOWN the new recovery key shown
+       if a later step fails: remove the new recovery key
+  2. verify the new recovery key by typing it in full
+       $ /usr/sbin/cryptsetup open --test-passphrase --disable-external-tokens --tries=1 --key-slot '<slot added by step enroll>' /dev/test
+       prompt: the NEW recovery key, typed in full from what you wrote down
+       up to 3 attempts
+  3. remove the old recovery key slot(s) 1
+       $ /usr/bin/systemd-cryptenroll --wipe-slot=1 /dev/test
+       *** POINT OF NO RETURN: once this step succeeds the old unlock method is gone and automatic rollback stops. ***
+
+This plan proves:
+  - an existing passphrase or recovery key was accepted (systemd-cryptenroll may reuse one cached in the kernel keyring)
+  - the new recovery key was recorded correctly and unlocks its slot when typed
+

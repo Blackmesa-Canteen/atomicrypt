@@ -1,0 +1,41 @@
+
+Plan: tpm-change-pin on /dev/test
+Volume UUID: 11111111-2222-3333-4444-555555555555
+
+Key slots before:
+  SLOT  KIND      TOKEN                PIN/FORMAT   PCRS  AFTER
+  0     password  -                    -            -     kept
+  1     tpm2      systemd-tpm2 (id 0)  PIN, pbkdf2  7     REMOVED
+
+Key slots after (expected):
+  SLOT  KIND      TOKEN                  PIN/FORMAT   PCRS  BEFORE
+  0     password  -                      -            -     unchanged
+  NEW   tpm2      systemd-tpm2 (id 200)  PIN, pbkdf2  7     NEW
+Slots marked NEW get their number when the step runs.
+
+Steps:
+  1. enroll TPM2+PIN bound to PCRs 7 (PIN mode yes)
+       $ /usr/bin/systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 --tpm2-pcrlock= --tpm2-public-key= --tpm2-with-pin=yes /dev/test
+       prompt: your CURRENT disk passphrase or recovery key (not the TPM PIN), then the NEW TPM PIN twice
+       if a later step fails: remove the new TPM2 slot
+  2. verify the new TPM2 slot unlocks with the new PIN (at most 2 tries)
+       $ /usr/sbin/cryptsetup open --test-passphrase --tries=1 --token-only --token-id '<token added by step enroll>' /dev/test
+       prompt: the NEW TPM PIN (wrong PINs count toward TPM lockout)
+       up to 2 attempts
+  3. remove the old TPM2 slot(s) 1
+       $ /usr/bin/systemd-cryptenroll --wipe-slot=1 /dev/test
+       *** POINT OF NO RETURN: once this step succeeds the old unlock method is gone and automatic rollback stops. ***
+
+This plan proves:
+  - an existing passphrase or recovery key was accepted (systemd-cryptenroll may reuse one cached in the kernel keyring)
+  - the new TPM2 slot unlocks with the new PIN in the current boot state
+
+This plan does NOT prove:
+  - that the PCRs will match at next boot; the first reboot is the real test, and the passphrase prompt is the fallback
+
+Warnings:
+  - could not tell whether this is the root volume
+  - could not read the TPM lockout counter; every wrong PIN counts toward the TPM's dictionary-attack lockout
+  - systemd 258 enrolls the PIN with PBKDF2; Argon2id PINs need systemd 262
+  - wrong PIN entries count toward the TPM's dictionary-attack lockout
+

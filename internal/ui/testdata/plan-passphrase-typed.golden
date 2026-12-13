@@ -1,0 +1,35 @@
+
+Plan: passphrase-change on /dev/test
+Volume UUID: 11111111-2222-3333-4444-555555555555
+
+Key slots before:
+  SLOT  KIND      TOKEN  PIN/FORMAT  PCRS  AFTER
+  0     password  -      -           -     REMOVED
+
+Key slots after (expected):
+  SLOT  KIND      TOKEN  PIN/FORMAT  PCRS  BEFORE
+  1     password  -      -           -     NEW
+
+Steps:
+  1. add a new passphrase to slot 1, authorized by the current passphrase (slot 0)
+       $ /usr/sbin/cryptsetup luksAddKey --disable-external-tokens --key-slot 0 --new-key-slot 1 /dev/test
+       prompt: your CURRENT disk passphrase (slot 0) once, then the NEW passphrase twice (not the TPM PIN)
+       if a later step fails: remove the new passphrase slot 1
+  2. verify the new passphrase by typing it (slot 1)
+       $ /usr/sbin/cryptsetup open --test-passphrase --disable-external-tokens --tries=1 --key-slot 1 /dev/test
+       prompt: your NEW disk passphrase, typed by hand exactly as at boot
+       up to 3 attempts
+  3. remove the old passphrase slot 0
+       $ /usr/sbin/cryptsetup luksKillSlot -q /dev/test 0
+       *** POINT OF NO RETURN: once this step succeeds the old unlock method is gone and automatic rollback stops. ***
+
+This plan proves:
+  - you know the current passphrase (slot 0)
+  - the new passphrase unlocks slot 1 when typed by hand
+
+This plan does NOT prove:
+  - that the boot prompt uses the same keyboard layout as this session
+
+Warnings:
+  - old LUKS header backups still accept the old passphrase
+
