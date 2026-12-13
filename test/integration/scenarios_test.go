@@ -302,3 +302,27 @@ func TestStatusJSON(t *testing.T) {
 		t.Fatalf("text status exit %d:\n%s", code, txt)
 	}
 }
+
+// A habitual Enter after answering huh's confirm with "y" (which submits by
+// itself) must not reach cryptsetup as an empty passphrase.
+func TestRichConfirmStrayEnter(t *testing.T) {
+	img := newImage(t, "oldpass")
+	s := startPTY(t, t.TempDir(), "--device", img, "passphrase", "change")
+	s.expect(`Apply this plan`, longWait)
+	time.Sleep(300 * time.Millisecond)
+	if _, err := s.ptmx.WriteString("y"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if _, err := s.ptmx.WriteString("\r"); err != nil { // the stray Enter
+		t.Fatal(err)
+	}
+	answer(s, "oldpass", "new-pass-phrase-77", "new-pass-phrase-77")
+	answer(s, "new-pass-phrase-77")
+	if code := s.wait(longWait); code != 0 {
+		t.Fatalf("exit %d\n%s", code, s.transcript())
+	}
+	if !unlocks(img, "new-pass-phrase-77") {
+		t.Fatal("new passphrase does not unlock")
+	}
+}

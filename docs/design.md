@@ -539,6 +539,13 @@ Stated plainly to users:
 12. New (VM lab): password agents switch the terminal with TCSAFLUSH, so input
     typed before the switch is discarded. Humans are unaffected; test
     harnesses must wait for the prompt to settle.
+13. Found in v0.2.0 (fixed in v0.2.1): huh's confirm submits on "y", so a
+    habitual Enter reached the next cryptsetup prompt as an empty secret,
+    and Bubble Tea's input reader could outlive its program on a shared
+    stdin and swallow later keys. Every huh form and dashboard run now uses
+    a private `/dev/tty` handle that is closed afterwards; after each
+    answer atomicrypt waits briefly and discards unread input, and the
+    runner discards it again right before starting a program that prompts.
 2. `--tpm2-public-key=` empty accepted by systemd-cryptenroll 262.
 3. `--test-passphrase --token-only --tries=1` prompts for the PIN on a TTY
    with Argon2id tokens; confirm one prompt = one DA failure.

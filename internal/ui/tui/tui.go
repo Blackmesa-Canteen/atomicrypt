@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -381,6 +382,11 @@ func box(lines []line, focus, w, h int, more string) string {
 // Run shows the dashboard on the alternate screen until the user quits,
 // asks for a re-read or picks an action.
 func Run(ctx context.Context, r status.Report, in io.Reader, out io.Writer) (Result, error) {
+	if f, ok := in.(*os.File); ok {
+		var done func()
+		in, done = ui.PrivateTTY(f) // see PrivateTTY: no reader may outlive this run
+		defer done()
+	}
 	final, err := tea.NewProgram(New(r), tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out)).Run()
 	if err != nil {
 		return Result{}, err
