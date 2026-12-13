@@ -8,10 +8,10 @@ type SlotID int
 
 // Token types written by systemd. Unknown types are kept verbatim.
 const (
-	TokenTPM2     = "systemd-tpm2"
+	TokenTPM2     = "systemd-tpm2" //nolint:gosec // G101: systemd token type name, not a credential
 	TokenRecovery = "systemd-recovery"
 	TokenFIDO2    = "systemd-fido2"
-	TokenPKCS11   = "systemd-pkcs11"
+	TokenPKCS11   = "systemd-pkcs11" //nolint:gosec // G101: systemd token type name, not a credential
 )
 
 // PinFormat describes how a systemd-tpm2 token derives the TPM auth value

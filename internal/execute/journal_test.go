@@ -79,7 +79,7 @@ func TestFileJournalUnwritableDir(t *testing.T) {
 	if err := os.Chmod(base, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(base, 0o700)
+	defer func() { _ = os.Chmod(base, 0o700) }()
 	j := FileJournal{Path: filepath.Join(base, "sub", "pending.json")}
 	if err := j.Write(Intent{}); err == nil {
 		t.Fatal("write into read-only dir succeeded")

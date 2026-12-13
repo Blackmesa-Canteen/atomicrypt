@@ -100,7 +100,7 @@ func writableIssues(path string, stat statFunc) []string {
 				out = append(out, ui.MsgWritable(p, fmt.Sprintf(ui.ReasonOwnedByUID, m.uid)))
 			}
 			sticky := m.mode&fs.ModeSticky != 0 && m.mode.IsDir()
-			if m.mode.Perm()&0o022 != 0 && !(sticky && m.uid == 0) {
+			if m.mode.Perm()&0o022 != 0 && (!sticky || m.uid != 0) {
 				out = append(out, ui.MsgWritable(p, fmt.Sprintf(ui.ReasonGroupOrOther, m.mode.Perm())))
 			}
 		}
@@ -129,12 +129,12 @@ func acquireLock(path string) (release func(), err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf(ui.MsgLockFail, path, err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // G304: lock path is a fixed internal path, not user-controlled input
 	if err != nil {
 		return nil, fmt.Errorf(ui.MsgLockFail, path, err)
 	}
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		f.Close()
+		_ = f.Close()
 		if errors.Is(err, unix.EWOULDBLOCK) {
 			return nil, refused(fmt.Sprintf(ui.MsgLockHeld, path))
 		}

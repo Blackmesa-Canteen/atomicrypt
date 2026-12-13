@@ -82,7 +82,7 @@ func slotTable(w io.Writer, v *luks.Volume, lastHeader string, mark func(luks.Sl
 		}
 		fmt.Fprintln(tw, row)
 	}
-	tw.Flush()
+	_ = tw.Flush()
 }
 
 // cmdString renders a command for humans; placeholders become <...>.
@@ -261,7 +261,7 @@ func (u *UI) RenderStatus(r status.Report) {
 			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", status.DeploymentLabel(d),
 				versionOrUnknown(d.SystemdVersion), triState(d.TPM2Support), orUnknown(d.Keymap))
 		}
-		tw.Flush()
+		_ = tw.Flush()
 	}
 
 	fmt.Fprintf(w, "\n%s\n", u.bold(msgStatusFindings))

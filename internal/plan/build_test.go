@@ -253,7 +253,7 @@ func TestKeymapInitramfs(t *testing.T) {
 					t.Fatalf("confirmed: %v %q", err, p.Warns)
 				}
 				// Typed passphrases are never refused for the keymap.
-				if p, err = Build(PassphraseChange{}, mkVol(pw(0)), tc.f); err != nil || !(hasWarn(p, "differs") || hasWarn(p, "could not compare")) {
+				if p, err = Build(PassphraseChange{}, mkVol(pw(0)), tc.f); err != nil || (!hasWarn(p, "differs") && !hasWarn(p, "could not compare")) {
 					t.Fatalf("typed: %v", err)
 				}
 				return

@@ -118,7 +118,7 @@ func mkdirAllSync(dir string) error {
 }
 
 func syncDir(dir string) error {
-	d, err := os.Open(dir)
+	d, err := os.Open(dir) //nolint:gosec // G304: directory is derived from the journal path, read-only open for fsync
 	if err != nil {
 		return err
 	}

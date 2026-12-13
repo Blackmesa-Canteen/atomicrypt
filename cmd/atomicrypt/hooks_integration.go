@@ -6,7 +6,7 @@ import "os"
 
 // hooksCompiled is true only in binaries built with -tags integration, which
 // exist for tests on LUKS2 image files. Never ship such a binary.
-const hooksCompiled = true
+const hooksCompiled = true //nolint:unused // only read by the !integration test that asserts hooks are absent
 
 // loadHooks enables every test hook when ATOMICRYPT_TEST_STATEDIR is set and
 // redirects the lock, intent record and audit log into that directory.

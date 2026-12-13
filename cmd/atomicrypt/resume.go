@@ -12,14 +12,14 @@ import (
 )
 
 func (a *app) resumeCmd() *cobra.Command {
-	var clear bool
+	var clearRec bool
 	c := &cobra.Command{
 		Use:   "resume",
 		Short: "Show an unfinished operation (intent record) and the current key slots",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
-			if clear {
+			if clearRec {
 				// Removing the record is a mutation: same guards as other writers.
 				warns, err := secret.Harden()
 				if err != nil {
@@ -51,7 +51,7 @@ func (a *app) resumeCmd() *cobra.Command {
 				cur, curErr = read(ctx, in.Device)
 			}
 			a.ui.RenderIntent(in, cur, curErr)
-			if !clear {
+			if !clearRec {
 				return nil
 			}
 			ok, err := a.ui.ConfirmReviewed(ctx)
@@ -69,6 +69,6 @@ func (a *app) resumeCmd() *cobra.Command {
 			return nil
 		},
 	}
-	c.Flags().BoolVar(&clear, "clear", false, "remove the intent record after you confirm you reviewed the state")
+	c.Flags().BoolVar(&clearRec, "clearRec", false, "remove the intent record after you confirm you reviewed the state")
 	return c
 }

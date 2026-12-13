@@ -34,7 +34,7 @@ func genBootKeymaps(f probe.Facts) []string {
 	}
 	var out []string
 	for _, d := range f.Deployments {
-		if !(d.Booted || d.Staged || d.Rollback || d.Pinned) {
+		if !d.Booted && !d.Staged && !d.Rollback && !d.Pinned {
 			continue
 		}
 		switch {
@@ -93,10 +93,10 @@ func genFacts(t *rapid.T) probe.Facts {
 		f.BootKeymapSource = rapid.SampledFrom([]string{probe.KeymapFromCmdline, probe.KeymapFromVconsole, ""}).Draw(t, "bksrc")
 	}
 	if rapid.IntRange(0, 4).Draw(t, "haveLockout") > 0 {
-		max := rapid.IntRange(0, 32).Draw(t, "maxauth")
+		maxAuth := rapid.IntRange(0, 32).Draw(t, "maxauth")
 		f.Lockout = &probe.Lockout{
-			MaxAuthFail: max,
-			Counter:     rapid.IntRange(0, max).Draw(t, "counter"),
+			MaxAuthFail: maxAuth,
+			Counter:     rapid.IntRange(0, maxAuth).Draw(t, "counter"),
 			InLockout:   rapid.IntRange(0, 9).Draw(t, "inlockout") == 0,
 		}
 	}

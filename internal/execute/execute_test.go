@@ -868,7 +868,7 @@ func TestFakeDiskTokenOnlyRequiresNewToken(t *testing.T) {
 	if verify(0) == 0 {
 		t.Fatal("pre-existing token accepted")
 	}
-	d.Run(context.Background(), runner.Cmd{Path: runner.SystemdCryptenroll, Args: []string{"--tpm2-device=auto", "--tpm2-pcrs=7", testDev}})
+	_, _ = d.Run(context.Background(), runner.Cmd{Path: runner.SystemdCryptenroll, Args: []string{"--tpm2-device=auto", "--tpm2-pcrs=7", testDev}})
 	if verify(1) != 0 {
 		t.Fatal("token enrolled in this run rejected")
 	}

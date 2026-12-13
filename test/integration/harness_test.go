@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 		cmd.Dir = root
 		var out []byte
 		if out, err = cmd.CombinedOutput(); err != nil {
-			err = fmt.Errorf("go build: %v\n%s", err, out)
+			err = fmt.Errorf("go build: %w\n%s", err, out)
 		}
 	}
 	if err != nil {
@@ -146,7 +146,6 @@ type session struct {
 	buf  bytes.Buffer
 	pos  int // consumed up to here by expect
 	done chan struct{}
-	exit int
 }
 
 // start launches atomicrypt on a PTY in line mode (--accessible).
@@ -228,8 +227,9 @@ func (s *session) send(line string) {
 // wait returns the exit code once the process ended.
 func (s *session) wait(timeout time.Duration) int {
 	s.t.Helper()
-	ch := make(chan error, 1)
-	go func() { ch <- s.cmd.Wait() }()
+	ch := make(chan struct{})
+	// Wait's error only reports a non-zero exit; the code comes from ProcessState.
+	go func() { _ = s.cmd.Wait(); close(ch) }()
 	select {
 	case <-ch:
 	case <-time.After(timeout):

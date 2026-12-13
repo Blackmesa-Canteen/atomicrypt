@@ -50,6 +50,11 @@ linters:
       - path: _test\.go
         linters:
           - gosec
+      # UI message strings mention "secret"/"passphrase"; they are not credentials.
+      - path: internal/ui/messages\.go
+        text: "G101"
+        linters:
+          - gosec
 
 formatters:
   enable:

@@ -292,7 +292,7 @@ func (r *run) fail(next int, aborted bool, cause error) Result {
 	for len(r.done) > 0 {
 		i := r.done[len(r.done)-1]
 		if err := r.rollback(i); err != nil {
-			return r.interrupted(next, fmt.Errorf("%w; rollback of step %q failed: %v", cause, r.p.Steps[i].ID, err))
+			return r.interrupted(next, fmt.Errorf("%w; rollback of step %q failed: %w", cause, r.p.Steps[i].ID, err))
 		}
 		r.done = r.done[:len(r.done)-1]
 	}

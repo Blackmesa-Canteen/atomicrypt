@@ -78,7 +78,7 @@ func ttyFiles() (in, out, errf *os.File, closer func(), err error) {
 		if tty == nil {
 			t, e := openTTY()
 			if e != nil {
-				return nil, fmt.Errorf("%w: %v", ErrNoTerminal, e)
+				return nil, fmt.Errorf("%w: %w", ErrNoTerminal, e)
 			}
 			tty = t
 		}
@@ -86,7 +86,7 @@ func ttyFiles() (in, out, errf *os.File, closer func(), err error) {
 	}
 	closer = func() {
 		if tty != nil {
-			tty.Close()
+			_ = tty.Close()
 		}
 	}
 	files := [3]*os.File{}
@@ -109,7 +109,7 @@ func (Exec) Run(ctx context.Context, c Cmd) (Result, error) {
 	}
 
 	// Deliberately not CommandContext: see the cancellation note on Exec.
-	cmd := exec.Command(c.Path, c.Args...)
+	cmd := exec.Command(c.Path, c.Args...) //nolint:gosec // G204: argv built from fixed absolute paths and validated arguments, no shell
 	cmd.Env = minimalEnv()
 
 	var stdout, stderr *capWriter
@@ -150,12 +150,12 @@ func (Exec) Run(ctx context.Context, c Cmd) (Result, error) {
 
 	if err := cmd.Start(); err != nil {
 		if pw != nil {
-			pw.Close()
+			_ = pw.Close()
 		}
 		return Result{}, fmt.Errorf("runner: start %s: %w", c.Path, err)
 	}
 	if pw != nil {
-		cmd.ExtraFiles[0].Close()
+		_ = cmd.ExtraFiles[0].Close()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
