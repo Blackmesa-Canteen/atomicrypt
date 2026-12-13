@@ -70,6 +70,20 @@ sha256sum --ignore-missing -c checksums.txt
 
 There is deliberately no Homebrew formula: its prefix is user-writable, which would turn a tool that runs as root into a privilege-escalation path.
 
+## Uninstall
+
+atomicrypt is not needed at boot. Everything it set up is ordinary `cryptsetup` and systemd configuration and keeps working without it. First make sure no operation is unfinished: `sudo atomicrypt status` must not report an intent record (otherwise run `sudo atomicrypt resume`). Then:
+
+```sh
+sudo rm /usr/local/bin/atomicrypt
+sudo rmdir /var/lib/atomicrypt      # refuses if an intent record is still there
+sudo rm -f /var/log/atomicrypt.log  # audit log; keep it if you want the history
+```
+
+`/run/atomicrypt.lock` disappears at the next reboot. `datadisk auto-unlock` keeps a backup of the previous crypttab as `/etc/crypttab.atomicrypt-<time>`; delete it once you no longer need it.
+
+Uninstalling does not undo changes to your disks. Passphrase, TPM2+PIN and recovery-key slots, and data-disk key files with their crypttab lines, stay in place. To remove a data disk's auto-unlock, run the undo commands that `datadisk auto-unlock` printed.
+
 ## What it does not do
 
 - Remove encryption, wipe, partition or create file systems. The only thing it formats is a provably blank, unused disk or partition (`datadisk create`); anything else is refused.
