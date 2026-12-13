@@ -1,0 +1,25 @@
+# Kickstart for the atomicrypt test VM (Fedora Kinoite, LUKS2 root).
+# Lab-only: the passphrase below protects a throwaway VM disk, nothing else.
+text
+lang en_US.UTF-8
+keyboard us
+timezone UTC --utc
+network --bootproto=dhcp --activate
+
+# Only touch the system disk; vdb is the data disk for datadisk tests.
+ignoredisk --only-use=vda
+zerombr
+clearpart --all --initlabel --disklabel=gpt
+autopart --type=btrfs --encrypted --luks-version=luks2 --passphrase=@LUKS_PASSPHRASE@
+
+ostreecontainer --url=quay.io/fedora/fedora-kinoite:@FEDORA_RELEASE@ --no-signature-verification
+
+# Serial console for automated boot prompts; no plymouth so the LUKS
+# prompt is a plain console prompt on ttyS0.
+bootloader --append="console=tty0 console=ttyS0,115200 plymouth.enable=0 rd.plymouth=0"
+
+rootpw --lock
+sshkey --username=root "@SSH_PUBKEY@"
+services --enabled=sshd
+
+poweroff

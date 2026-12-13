@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# lab.sh — throwaway Fedora Kinoite VM for atomicrypt end-to-end tests.
+#
+# Runs on the HOST as your normal user (libvirt session mode: qemu:///session,
+# no root needed; networking via passt with SSH forwarded to localhost).
+# From a toolbox/distrobox: host-spawn bash test/vm/lab.sh <cmd>
+#
+#   create    network-install the VM via kickstart (UEFI Secure Boot, vTPM 2.0,
+#             20G system disk + 2G data disk, both thin-provisioned)
+#   start     boot it (answers the LUKS prompt on the serial console: use
+#             `unlock` from another shell, or scripts in test/e2e)
+#   ssh       ssh into the VM as root (localhost:$SSH_PORT)
+#   snapshot NAME / revert NAME   (VM must be shut off)
+#   stop      graceful shutdown;  kill = hard power-off
+#   destroy   remove the VM and its disks
+#
+# Never touches host disks: VM storage lives in ~/.local/share/libvirt/images.
+
+set -euo pipefail
+
+NAME=${ATOMICRYPT_LAB_NAME:-atomicrypt-lab}
+RELEASE=${ATOMICRYPT_LAB_RELEASE:-45}
+LUKS_PASSPHRASE=${ATOMICRYPT_LAB_PASSPHRASE:-labpass-old}
+STATE=${XDG_DATA_HOME:-$HOME/.local/share}/atomicrypt-lab
+KEY=$STATE/id_lab
+SERIAL_PORT=${ATOMICRYPT_LAB_SERIAL_PORT:-4555}
+SSH_PORT=${ATOMICRYPT_LAB_SSH_PORT:-2222}
+# Prefer a local, checksum-verified netinst ISO (network --location installs
+# are fragile on flaky mirrors); fall back to the online install tree.
+ISO=${ATOMICRYPT_LAB_ISO:-$(ls "$STATE"/Fedora-Everything-netinst-x86_64-"$RELEASE"-*.iso 2>/dev/null | tail -1)}
+LOCATION=${ISO:-"https://dl.fedoraproject.org/pub/fedora/linux/releases/$RELEASE/Everything/x86_64/os/"}
+VIRSH=(virsh --connect qemu:///session)
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+die() { echo "lab: $*" >&2; exit 1; }
+
+case "${1:-}" in
+create)
+    [[ -f $KEY ]] || ssh-keygen -q -t ed25519 -N '' -C atomicrypt-lab -f "$KEY"
+    "${VIRSH[@]}" dominfo "$NAME" >/dev/null 2>&1 && die "$NAME already exists"
+    ks=$STATE/ks.cfg
+    sed -e "s|@LUKS_PASSPHRASE@|$LUKS_PASSPHRASE|" \
+        -e "s|@FEDORA_RELEASE@|$RELEASE|" \
+        -e "s|@SSH_PUBKEY@|$(cat "$KEY.pub")|" "$HERE/ks.cfg.in" > "$ks"
+    virt-install --connect qemu:///session \
+        --name "$NAME" --osinfo fedora-unknown \
+        --memory 4096 --vcpus 2 \
+        --disk size=20,format=qcow2,bus=virtio \
+        --disk size=2,format=qcow2,bus=virtio \
+        --network "passt,portForward0.proto=tcp,portForward0.range0.start=$SSH_PORT,portForward0.range0.to=22" \
+        --boot uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=yes,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=yes \
+        --tpm backend.type=emulator,backend.version=2.0,model=tpm-crb \
+        --location "$LOCATION" \
+        --initrd-inject "$ks" \
+        --extra-args "inst.ks=file:/ks.cfg console=ttyS0,115200 inst.text" \
+        --serial "tcp,host=127.0.0.1:$SERIAL_PORT,mode=bind,protocol.type=raw" \
+        --graphics none --noautoconsole --wait -1
+    echo "lab: install finished; VM is powered off. Next: $0 snapshot fresh"
+    ;;
+start)   "${VIRSH[@]}" start "$NAME" ;;
+stop)    "${VIRSH[@]}" shutdown "$NAME" ;;
+kill)    "${VIRSH[@]}" destroy "$NAME" ;;
+ssh)     shift; exec ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+             -o LogLevel=ERROR -p "$SSH_PORT" root@127.0.0.1 "$@" ;;
+snapshot) "${VIRSH[@]}" snapshot-create-as "$NAME" "${2:?name}" --disk-only=no >/dev/null \
+             || die "snapshot failed (UEFI VMs may need external snapshots; use 'copy')" ;;
+revert)  "${VIRSH[@]}" snapshot-revert "$NAME" "${2:?name}" ;;
+destroy) "${VIRSH[@]}" destroy "$NAME" 2>/dev/null || true
+         "${VIRSH[@]}" undefine "$NAME" --nvram --tpm --remove-all-storage ;;
+*)       sed -n '2,/^$/{s/^# \{0,1\}//;p}' "$0"; exit 1 ;;
+esac
