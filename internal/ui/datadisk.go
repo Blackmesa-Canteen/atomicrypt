@@ -48,7 +48,7 @@ func (u *UI) PickDevice(ctx context.Context, choices []DeviceChoice) (path strin
 		opts[i] = huh.NewOption(strings.TrimSpace(MsgDeviceLine(c.Path, c.UUID, c.Mapper, false)), c.Path)
 	}
 	sel := huh.NewSelect[string]().Title(msgPickDisk).Options(opts...).Value(&path)
-	if err := huh.NewForm(huh.NewGroup(sel)).RunWithContext(ctx); err != nil {
+	if err := u.runForm(ctx, huh.NewForm(huh.NewGroup(sel))); err != nil {
 		if errors.Is(err, huh.ErrUserAborted) || errors.Is(err, context.Canceled) {
 			return "", false, nil
 		}

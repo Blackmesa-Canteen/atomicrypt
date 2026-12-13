@@ -65,6 +65,13 @@ func isTerminal(f *os.File) bool {
 	return err == nil
 }
 
+// flushInput discards typed but unread input on a terminal.
+func flushInput(f *os.File) {
+	if isTerminal(f) {
+		_ = unix.IoctlSetInt(int(f.Fd()), unix.TCFLSH, unix.TCIFLUSH)
+	}
+}
+
 // ttyFiles returns the files to use as the child's stdin, stdout and stderr:
 // the process's own streams when they are terminals, else /dev/tty. The
 // returned closer releases a /dev/tty handle if one was opened.
@@ -148,6 +155,12 @@ func (Exec) Run(ctx context.Context, c Cmd) (Result, error) {
 		defer pr.Close()                // idempotent; closed right after Start below
 	}
 
+	if c.Stdin != StdinNull {
+		// Keys typed before the program shows its prompt (e.g. Enter pressed
+		// while the previous step was still running) are not meant for it
+		// and would be read as an empty secret.
+		flushInput(cmd.Stdin.(*os.File))
+	}
 	if err := cmd.Start(); err != nil {
 		if pw != nil {
 			_ = pw.Close()

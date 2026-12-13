@@ -100,16 +100,18 @@ func (u *UI) Confirm(ctx context.Context, question, linePrompt string) (bool, er
 			}
 			return false, err
 		}
+		u.Settle()
 		return strings.TrimSpace(line) == "yes", nil
 	}
 	ok := false
 	c := huh.NewConfirm().Title(question).Affirmative("Yes").Negative("No").Value(&ok)
-	if err := huh.NewForm(huh.NewGroup(c)).RunWithContext(ctx); err != nil {
+	if err := u.runForm(ctx, huh.NewForm(huh.NewGroup(c))); err != nil {
 		if errors.Is(err, huh.ErrUserAborted) || errors.Is(err, context.Canceled) {
 			return false, nil
 		}
 		return false, err
 	}
+	u.Settle()
 	return ok, nil
 }
 
@@ -163,6 +165,7 @@ func (u *UI) typeBack(ctx context.Context, secret []byte) error {
 		ok := subtle.ConstantTimeCompare(got, secret) == 1
 		zero(got)
 		if ok {
+			u.Settle()
 			return nil
 		}
 		u.println(msgSecretMismatch)

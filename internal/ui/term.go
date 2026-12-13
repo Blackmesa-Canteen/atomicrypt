@@ -6,7 +6,10 @@ import (
 	"errors"
 	"io"
 	"os"
+	"time"
 
+	"charm.land/huh/v2"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -23,6 +26,58 @@ func UseRich(accessible bool, in, out *os.File) bool {
 	}
 	return IsTerminal(in) && IsTerminal(out)
 }
+
+// settleDelay is how long SettleInput waits for stray keys.
+var settleDelay = 500 * time.Millisecond
+
+// SettleInput discards keys typed just after a prompt was answered and
+// before an external program asks for a secret. huh's confirm accepts "y"
+// without Enter, so a habitual extra Enter would otherwise reach the next
+// cryptsetup prompt as an empty passphrase (an empty TPM PIN counts as a
+// failed attempt), and the real secret typed after it would be echoed once
+// that program has exited. A no-op unless in is a terminal.
+func SettleInput(in *os.File) {
+	if !IsTerminal(in) {
+		return
+	}
+	time.Sleep(settleDelay)
+	FlushInput(in)
+}
+
+// FlushInput discards terminal input that was typed but not read yet.
+func FlushInput(in *os.File) {
+	if IsTerminal(in) {
+		_ = unix.IoctlSetInt(int(in.Fd()), unix.TCFLSH, unix.TCIFLUSH)
+	}
+}
+
+// PrivateTTY returns a new handle on the controlling terminal for one
+// Bubble Tea program (a huh form or the dashboard) and a function that
+// closes it. Bubble Tea's input reader can outlive its program: it may stay
+// blocked in a read on a shared stdin and swallow the next keys, which
+// belong to the next prompt (a cryptsetup passphrase, the dashboard).
+// Closing a private handle makes such a read fail instead. When in is not a
+// terminal or /dev/tty cannot be opened, in itself is returned.
+func PrivateTTY(in *os.File) (io.Reader, func()) {
+	if !IsTerminal(in) {
+		return in, func() {}
+	}
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return in, func() {}
+	}
+	return tty, func() { _ = tty.Close() }
+}
+
+// runForm runs a huh form on a private terminal handle (see PrivateTTY).
+func (u *UI) runForm(ctx context.Context, f *huh.Form) error {
+	in, done := PrivateTTY(u.In)
+	defer done()
+	return f.WithInput(in).RunWithContext(ctx)
+}
+
+// Settle runs SettleInput on the UI's input.
+func (u *UI) Settle() { SettleInput(u.In) }
 
 // readLine reads one line from r a byte at a time, so no input meant for a
 // child program (which shares the terminal) is buffered away.
