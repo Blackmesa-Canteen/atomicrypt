@@ -120,13 +120,20 @@ func (u *UI) RenderPlan(p *plan.Plan) {
 	for _, s := range p.After.Slots {
 		afterIDs[s.ID] = true
 	}
-	fmt.Fprintf(w, "\n%s\n", u.bold(msgPlanBefore))
-	slotTable(w, &p.Before, "AFTER", func(s luks.Slot) string {
-		if afterIDs[s.ID] {
-			return "kept"
-		}
-		return "REMOVED"
-	})
+	if p.Create != nil {
+		u.renderCreateTarget(p)
+	}
+	if p.BlankBefore {
+		fmt.Fprintf(w, "\n%s\n", u.bold(msgPlanNoHeader))
+	} else {
+		fmt.Fprintf(w, "\n%s\n", u.bold(msgPlanBefore))
+		slotTable(w, &p.Before, "AFTER", func(s luks.Slot) string {
+			if afterIDs[s.ID] {
+				return "kept"
+			}
+			return "REMOVED"
+		})
+	}
 	fmt.Fprintf(w, "\n%s\n", u.bold(msgPlanAfter))
 	slotTable(w, &p.After, "BEFORE", func(s luks.Slot) string {
 		if beforeIDs[s.ID] {
@@ -160,7 +167,11 @@ func (u *UI) RenderPlan(p *plan.Plan) {
 			fmt.Fprintf(w, "       "+msgPlanRollbackF+"\n", st.Rollback.Description)
 		}
 		if st.PointOfNoReturn {
-			fmt.Fprintf(w, "       %s\n", u.bold("*** "+msgPlanPNR+" ***"))
+			pnr := msgPlanPNR
+			if st.Action == plan.ActFormat {
+				pnr = msgPlanPNRFormat
+			}
+			fmt.Fprintf(w, "       %s\n", u.bold("*** "+pnr+" ***"))
 		}
 	}
 	if dd := p.DataDisk; dd != nil {
@@ -178,6 +189,13 @@ func (u *UI) RenderPlan(p *plan.Plan) {
 	list(msgPlanProves, p.Proves)
 	list(msgPlanNotProves, p.NotProv)
 	list(msgPlanWarns, p.Warns)
+	if c := p.Create; c != nil {
+		what := msgWhatSize
+		if c.BySerial {
+			what = msgWhatSerial
+		}
+		fmt.Fprintf(w, "\n"+msgCreateConfirmBy+"\n", what, p.Device)
+	}
 	fmt.Fprintln(w)
 }
 

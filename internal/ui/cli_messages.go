@@ -43,6 +43,11 @@ const (
 	MsgWrittenWarn      = "%s was updated, but a follow-up step failed (%v); check its SELinux label: restorecon -v %s"
 )
 
+// Messages of datadisk create (design §5.6).
+const (
+	MsgNothingChanged = "Nothing was changed."
+)
+
 // MsgContainer explains why containers are refused and how to run on the host.
 func MsgContainer(args []string) string {
 	return "atomicrypt must run on the host, not inside a container (toolbox, distrobox, podman). " +

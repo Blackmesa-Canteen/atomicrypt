@@ -107,8 +107,9 @@ func (a *app) present(ctx context.Context, p *plan.Plan) error {
 	return nil
 }
 
-// execute runs p with the executor, writing the audit log.
-func (a *app) execute(ctx context.Context, p *plan.Plan, read execute.VolumeReader) (execute.Result, error) {
+// execute runs p with the executor, writing the audit log. recheck is the
+// executor's re-check before a format step (nil for other plans).
+func (a *app) execute(ctx context.Context, p *plan.Plan, read execute.VolumeReader, recheck func(context.Context) error) (execute.Result, error) {
 	audit, err := openAudit(a.paths.audit)
 	if err != nil {
 		return execute.Result{}, failed(fmt.Errorf(ui.MsgAuditFail, a.paths.audit, err))
@@ -121,6 +122,7 @@ func (a *app) execute(ctx context.Context, p *plan.Plan, read execute.VolumeRead
 		Audit:    audit,
 		UI:       a.ui,
 		Generate: a.generator(),
+		Recheck:  recheck,
 	}
 	res := ex.Run(ctx, p)
 	if errors.Is(res.Err, execute.ErrPendingIntent) {
@@ -172,7 +174,7 @@ func (a *app) mutate(ctx context.Context, req plan.Request) error {
 		return err
 	}
 
-	res, err := a.execute(ctx, p, read)
+	res, err := a.execute(ctx, p, read, nil)
 	if err != nil {
 		return err
 	}

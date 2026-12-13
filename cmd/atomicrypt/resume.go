@@ -8,6 +8,7 @@ import (
 
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/execute"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/luks"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/plan"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/secret"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/ui"
 )
@@ -55,12 +56,18 @@ func (a *app) resume(ctx context.Context, clearRec bool) error {
 	}
 	var cur *luks.Volume
 	var curErr error
-	if read, err := volumeReader(ctx, a.rn, in.Device); err != nil {
+	if in.Op == plan.OpCreate {
+		// The device may have no header at all (design §5.6).
+		cur, curErr = blankAwareReader(a.rn)(ctx, in.Device)
+	} else if read, err := volumeReader(ctx, a.rn, in.Device); err != nil {
 		curErr = err
 	} else {
 		cur, curErr = read(ctx, in.Device)
 	}
 	a.ui.RenderIntent(in, cur, curErr)
+	if in.Op == plan.OpCreate {
+		a.ui.CreateInterrupted(in.Device)
+	}
 	if !clearRec {
 		return nil
 	}

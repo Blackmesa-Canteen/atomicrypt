@@ -24,7 +24,8 @@ It runs `cryptsetup` and `systemd-cryptenroll` for you. Before every change it s
 | Change that PIN | `sudo atomicrypt tpm change-pin` |
 | Add a recovery key | `sudo atomicrypt recovery add` |
 | Unlock an encrypted data disk at boot automatically | `sudo atomicrypt datadisk auto-unlock` |
-| Do any of the above from a full-screen view | `sudo atomicrypt` |
+| Encrypt a new, empty data disk (refuses anything that is not provably blank and unused) | `sudo atomicrypt datadisk create DEVICE` |
+| Do the above from a full-screen view (except `datadisk create`, which is CLI only) | `sudo atomicrypt` |
 
 Add `--dry-run` to any command to see the plan without changing anything.
 
@@ -71,7 +72,7 @@ There is deliberately no Homebrew formula: its prefix is user-writable, which wo
 
 ## What it does not do
 
-- Create or remove encryption, or format disks. Use your partition manager or `cryptsetup luksFormat`, then atomicrypt.
+- Remove encryption, wipe, partition or create file systems. The only thing it formats is a provably blank, unused disk or partition (`datadisk create`); anything else is refused.
 - Edit `/etc/fstab`. `datadisk auto-unlock` only adds a line to `/etc/crypttab` and prints a suggested fstab line.
 - FIDO2 keys, smart cards, signed PCR policies or `systemd-pcrlock`. Existing ones are detected and left alone.
 - Manage fleets or escrow keys.

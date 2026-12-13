@@ -124,6 +124,19 @@ func argsVerifyKeyfile(dev, keyfile string, slot luks.SlotID) []string {
 		"--key-file", keyfile, "--key-slot", slotArg(slot), dev}
 }
 
+// argsFormatTyped (v0.3): -q only skips cryptsetup's own "Type YES"
+// confirmation (atomicrypt's typed serial/size confirmation replaces it);
+// --verify-passphrase makes it still ask for the new passphrase twice.
+func argsFormatTyped(dev string) []string {
+	return []string{"luksFormat", "-q", "--type", "luks2", "--verify-passphrase", dev}
+}
+
+// argsFormatGenerated (v0.3): the passphrase is the positional key file,
+// read from fd 3 without a trailing newline.
+func argsFormatGenerated(dev string) []string {
+	return []string{"luksFormat", "-q", "--type", "luks2", dev, "/dev/fd/3"}
+}
+
 func argsVerifySlot(dev, slot string) []string {
 	return []string{"open", "--test-passphrase", "--disable-external-tokens", "--tries=1", "--key-slot", slot, dev}
 }

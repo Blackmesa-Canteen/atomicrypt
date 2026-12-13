@@ -18,6 +18,7 @@ func TestDocumentedFlags(t *testing.T) {
 		"tpm enroll":           {"pcrs", "pin-mode", "expert"},
 		"tpm change-pin":       {},
 		"datadisk auto-unlock": {},
+		"datadisk create":      {"generate", "keymap-confirmed"},
 		"resume":               {"clear"},
 		"version":              {},
 	}

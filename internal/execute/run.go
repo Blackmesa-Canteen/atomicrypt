@@ -41,7 +41,7 @@ func (o Outcome) String() string {
 // mutating reports whether a step changes the header (intent is written first).
 func mutating(a plan.Action) bool {
 	switch a {
-	case plan.ActAddPassphrase, plan.ActKillSlot, plan.ActEnrollTPM2, plan.ActEnrollRecovery, plan.ActWipeSlots, plan.ActAddKeyfile:
+	case plan.ActAddPassphrase, plan.ActKillSlot, plan.ActEnrollTPM2, plan.ActEnrollRecovery, plan.ActWipeSlots, plan.ActAddKeyfile, plan.ActFormat:
 		return true
 	}
 	return false
@@ -85,6 +85,9 @@ func (e *Executor) Run(ctx context.Context, p *plan.Plan) Result {
 	}
 	if err := plan.Check(p); err != nil {
 		return Result{Outcome: Failed, Err: fmt.Errorf("execute: plan fails the safety check: %w", err)}
+	}
+	if p.BlankBefore && e.Recheck == nil {
+		return Result{Outcome: Failed, Err: errors.New("execute: a plan that formats a device needs the re-check before formatting")}
 	}
 	r.started = r.now()
 
@@ -160,6 +163,12 @@ func (r *run) result(o Outcome, err error) Result {
 
 func (r *run) read() (*luks.Volume, error) {
 	v, err := r.e.Read(r.bg, r.p.Device)
+	if errors.Is(err, ErrNoHeader) && r.p.BlankBefore {
+		// Only a plan that starts on a blank device (Check: datadisk
+		// create) accepts "no header"; it compares like the empty Before,
+		// and like nothing else once the format step created a header.
+		v, err = &luks.Volume{Device: r.p.Device}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("re-reading the LUKS header: %w", err)
 	}
@@ -206,6 +215,11 @@ func (r *run) step(ctx context.Context, idx int, st *plan.Step) (stepStatus, boo
 		r.e.UI.Info(fmt.Sprintf("skipping %q: nothing left to remove (%s)", st.ID, why))
 		return stepSkipped, false, nil
 	}
+	if st.Action == plan.ActFormat {
+		if err := r.e.Recheck(ctx); err != nil {
+			return stepUnchanged, ctx.Err() != nil, fmt.Errorf("re-check before formatting: %w", err)
+		}
+	}
 	if mutating(st.Action) {
 		if err := r.writeIntent(r.intent(idx, st.ID)); err != nil {
 			return stepUnchanged, false, fmt.Errorf("writing the intent record: %w", err)
@@ -228,6 +242,12 @@ func (r *run) step(ctx context.Context, idx int, st *plan.Step) (stepStatus, boo
 			cause = fmt.Errorf("%s exited with status %d", cmd.Path, res.ExitCode)
 		}
 		post, err := r.read()
+		if st.Action == plan.ActFormat {
+			// luksFormat may have written part of a header (or wiped
+			// signatures) before it failed, and "no header" does not prove
+			// it wrote nothing: the device is no longer provably blank.
+			return stepUnknown, false, errors.Join(fmt.Errorf("step %q failed; %s may be partly written: %w", st.ID, r.p.Device, cause), err)
+		}
 		if err != nil {
 			return stepUnknown, false, err
 		}
@@ -251,6 +271,14 @@ func (r *run) step(ctx context.Context, idx int, st *plan.Step) (stepStatus, boo
 	if err != nil {
 		return stepUnknown, false, err
 	}
+	if st.Action == plan.ActFormat {
+		if err := formatted(pre, post, exp); err != nil {
+			return stepUnknown, false, fmt.Errorf("I6: step %q left an unexpected state: %w", st.ID, err)
+		}
+		r.resolved[plan.PlaceholderKey(plan.PHNewSlot, st.ID)] = strconv.Itoa(int(post.Slots[0].ID))
+		r.expected = post
+		return stepOK, false, nil
+	}
 	c, err := diff(pre, post)
 	var gone []luks.SlotID
 	if err == nil {
@@ -261,6 +289,30 @@ func (r *run) step(ctx context.Context, idx int, st *plan.Step) (stepStatus, boo
 	}
 	r.record(st, c, gone, post)
 	return stepOK, false, nil
+}
+
+// formatted checks a format step's post-state (design §5.6): the device had
+// no header, and now has a LUKS2 header with exactly the planned slots (one
+// ordinary password slot 0) and no tokens.
+func formatted(pre, post *luks.Volume, e plan.Expect) error {
+	if pre.UUID != "" || len(pre.Slots)+len(pre.Tokens) > 0 {
+		return errors.New("the device had a LUKS header before formatting")
+	}
+	if post.UUID == "" {
+		return errors.New("no LUKS header after formatting")
+	}
+	if len(post.Tokens) > 0 {
+		return fmt.Errorf("expected no tokens after formatting, got %d", len(post.Tokens))
+	}
+	if len(post.Slots) != len(e.Added) || len(e.AddedIDs) != len(e.Added) {
+		return fmt.Errorf("expected %d new slot(s) after formatting, got %s", len(e.Added), describe(post))
+	}
+	for i, s := range post.Slots {
+		if s.ID != e.AddedIDs[i] || s.Kind != e.Added[i] || s.Type != luks.KeyslotTypeLUKS2 || s.Unbound || s.Shared || s.Token != nil {
+			return fmt.Errorf("expected new slots %v, got %s", e.AddedIDs, describe(post))
+		}
+	}
+	return nil
 }
 
 func (r *run) record(st *plan.Step, c change, gone []luks.SlotID, post *luks.Volume) {
@@ -437,7 +489,7 @@ func (r *run) intent(idx int, stepID string) Intent {
 		Version:   IntentVersion,
 		Op:        r.p.Op,
 		Device:    r.p.Device,
-		UUID:      r.p.UUID,
+		UUID:      r.uuid(),
 		StepIndex: idx,
 		StepID:    stepID,
 		Resolved:  make(map[string]string, len(r.resolved)),
@@ -470,6 +522,17 @@ func (r *run) intent(idx int, stepID string) Intent {
 		in.FinishCmd = "nothing left to do"
 	} else {
 		in.FinishCmd = strings.Join(finish, " && ")
+	}
+	if r.p.BlankBefore {
+		// Nothing can undo luksFormat (design §5.6). The device held no
+		// data, so starting over loses nothing; atomicrypt never wipes.
+		dev := shellQuote(r.p.Device)
+		redo := fmt.Sprintf("check that %s is the right disk, then: wipefs -a %s; atomicrypt resume --clear; atomicrypt datadisk create %s", dev, dev, dev)
+		if r.pnr == "" { // the format step may or may not have written
+			in.FinishCmd = redo
+		}
+		in.RevertCmd = "not possible: luksFormat cannot be undone (the device was blank, so no data was lost); to start over: " + redo
+		return in
 	}
 	if r.pnr != "" {
 		in.RevertCmd = r.pnrWhy
@@ -518,6 +581,15 @@ func (r *run) intent(idx int, stepID string) Intent {
 		}
 	}
 	return in
+}
+
+// uuid is the volume UUID for the intent record: the plan's, or for a
+// datadisk-create plan the one the format step created.
+func (r *run) uuid() string {
+	if r.p.UUID == "" && r.expected != nil {
+		return r.expected.UUID
+	}
+	return r.p.UUID
 }
 
 // render formats a command for humans, resolving placeholders where known.

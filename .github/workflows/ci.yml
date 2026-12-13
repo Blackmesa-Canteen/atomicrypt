@@ -73,7 +73,7 @@ jobs:
       contents: read
     steps:
       - name: Install dependencies
-        run: dnf install -y golang make git cryptsetup systemd-cryptsetup swtpm swtpm-tools tpm2-tools cracklib-dicts
+        run: dnf install -y golang make git cryptsetup systemd-cryptsetup swtpm swtpm-tools tpm2-tools cracklib-dicts util-linux
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

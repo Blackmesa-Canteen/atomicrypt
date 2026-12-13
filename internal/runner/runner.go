@@ -65,4 +65,6 @@ var (
 	Lsblk              = "/usr/bin/lsblk"
 	Localectl          = "/usr/bin/localectl"
 	Restorecon         = "/usr/sbin/restorecon"
+	Wipefs             = "/usr/sbin/wipefs" // only ever with --no-act (v0.3 blank check)
+	Blkid              = "/usr/sbin/blkid"
 )
