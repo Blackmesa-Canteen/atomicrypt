@@ -1,0 +1,24 @@
+atomicrypt                                                                                          
+╭───────────────────────╮╭─────────────────────────────────────────────────────────────────────────╮
+│LUKS volumes           ││Help                                                                     │
+│                       ││                                                                         │
+│> /dev/nvme0n1p3       ││up, k        select the previous volume or action                        │
+│    system disk        ││down, j      select the next volume or action                            │
+│    open as luks-1111  ││enter        open the action menu / run the selected action              │
+│  /dev/sdb1            ││r            re-read the volumes and their status                        │
+│    data disk          ││?            show or hide this help                                      │
+│    not open           ││esc          close the menu or this help; on the main view: quit         │
+│                       ││q, ctrl+c    quit                                                        │
+│                       ││                                                                         │
+│                       ││The dashboard only reads. An action leaves the full-screen view and runs │
+│                       ││exactly like the command shown, with its plan and confirmation.          │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+╰───────────────────────╯╰─────────────────────────────────────────────────────────────────────────╯
+esc or ?: back                                                                                      

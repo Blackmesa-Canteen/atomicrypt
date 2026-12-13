@@ -12,6 +12,7 @@ import (
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/luks"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/plan"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/probe"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/status"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/sysconf"
 )
 
@@ -203,4 +204,23 @@ func TestBannerIsUnmistakable(t *testing.T) {
 	if !strings.Contains(buf.String(), "NEXT PROMPT") || !strings.Contains(buf.String(), "your CURRENT disk passphrase") {
 		t.Fatal(buf.String())
 	}
+}
+
+// statusReport is a two-volume report with findings and an intent record.
+func statusReport(t *testing.T) status.Report {
+	t.Helper()
+	sys := fixture(t, "password-tpm2-pin.json")
+	data := fixture(t, "password-only.json")
+	vols := []status.Volume{
+		{Device: "/dev/sys", Root: true, Vol: sys, Dev: &probe.LUKSDevice{Path: "/dev/sys", Version: 2, IsRoot: true, Mapper: "luks-sys"}},
+		{Device: "/dev/data", Vol: data, Dev: &probe.LUKSDevice{Path: "/dev/data", Version: 2}},
+		{Device: "/dev/bad", Err: "luksDump failed", Dev: &probe.LUKSDevice{Path: "/dev/bad", Version: 2}},
+	}
+	return status.NewReport(testFacts, vols, nil)
+}
+
+func TestRenderStatusGolden(t *testing.T) {
+	var buf bytes.Buffer
+	New(nil, &buf, false).RenderStatus(statusReport(t))
+	golden(t, "status", buf.String())
 }

@@ -1,0 +1,24 @@
+atomicrypt                                                                                          
+╭───────────────────────╮╭─────────────────────────────────────────────────────────────────────────╮
+│LUKS volumes           ││Actions for /dev/nvme0n1p3                                               │
+│                       ││                                                                         │
+│> /dev/nvme0n1p3       ││An unfinished operation is recorded; only resume is offered until it is  │
+│    system disk        ││resolved.                                                                │
+│    open as luks-1111  ││                                                                         │
+│  /dev/sdb1            ││> resume  show the unfinished operation                                  │
+│    data disk          ││                                                                         │
+│    not open           ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+╰───────────────────────╯╰─────────────────────────────────────────────────────────────────────────╯
+up/down or j/k: select · enter: run · esc: back                                                     

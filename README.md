@@ -58,6 +58,8 @@ sudo atomicrypt datadisk auto-unlock /dev/sdb1
 
 Every change shows a plan first. Use `--dry-run` to only print it.
 
+`sudo atomicrypt` with no arguments opens a full-screen dashboard over the same commands.
+
 From a toolbox or distrobox container (atomicrypt refuses to run inside one): `host-spawn sudo atomicrypt ...`
 
 ## Safety

@@ -35,6 +35,10 @@ type app struct {
 
 	rn runner.Runner
 	ui *ui.UI
+
+	// mutateFn replaces mutate in tests that only check which request a
+	// command builds. Nil in normal runs.
+	mutateFn func(context.Context, plan.Request) error
 }
 
 // runCLI runs the CLI and returns the process exit code.
@@ -63,7 +67,17 @@ func (a *app) rootCommand() *cobra.Command {
 			if cmd.Name() == "version" || cmd.Name() == "help" {
 				return nil
 			}
+			if !cmd.HasParent() && !a.wantDashboard() {
+				return nil // only prints the help
+			}
 			return a.startup(cmd)
+		},
+		// No subcommand: the dashboard on a terminal, else the help.
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !a.wantDashboard() {
+				return cmd.Help()
+			}
+			return a.dashboard(cmd.Context())
 		},
 	}
 	f := root.PersistentFlags()
@@ -114,21 +128,14 @@ func (a *app) passphraseCmd() *cobra.Command {
 		Short: "Replace a passphrase (add, verify by typing, then remove the old one)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			req := plan.PassphraseChange{Generate: cmd.Flags().Changed("generate"), KeymapConfirmed: keymap}
-			if req.Generate {
-				if generate != ui.StyleWords && generate != ui.StyleLetters {
-					return refused(fmt.Sprintf(ui.MsgBadGenerate, generate))
-				}
-				a.genStyle = generate
+			o := passphraseOpts{keymap: keymap}
+			if cmd.Flags().Changed("generate") {
+				o.generate = &generate
 			}
 			if cmd.Flags().Changed("slot") {
-				if slot < 0 || slot > 31 {
-					return refused(fmt.Sprintf(ui.MsgBadSlot, slot))
-				}
-				s := luks.SlotID(slot)
-				req.Slot = &s
+				o.slot = &slot
 			}
-			return a.mutate(cmd.Context(), req)
+			return a.passphraseChange(cmd.Context(), o)
 		},
 	}
 	change.Flags().StringVar(&generate, "generate", "", "generate a passphrase instead of typing one: words (default) or letters")
@@ -147,7 +154,7 @@ func (a *app) recoveryCmd() *cobra.Command {
 		Short: "Enroll a recovery key and verify it by typing it back",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.mutate(cmd.Context(), plan.RecoveryAdd{Replace: replace})
+			return a.recoveryAdd(cmd.Context(), replace)
 		},
 	}
 	add.Flags().BoolVar(&replace, "replace", false, "remove the existing recovery key after the new one is verified")
@@ -167,18 +174,7 @@ func (a *app) tpmCmd() *cobra.Command {
 		Short: "Enroll TPM2 with a PIN, replacing existing TPM2 slots",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			req := plan.TPMEnroll{PinMode: pinMode, Expert: expert}
-			if pcrs != "" {
-				p, err := parsePCRs(pcrs)
-				if err != nil {
-					return err
-				}
-				req.PCRs = p
-			}
-			if pinMode != "" && pinMode != "yes" && pinMode != "direct" {
-				return refused(fmt.Sprintf(ui.MsgBadPinMode, pinMode))
-			}
-			return a.mutate(cmd.Context(), req)
+			return a.tpmEnroll(cmd.Context(), tpmOpts{pcrs: pcrs, pinMode: pinMode, expert: expert})
 		},
 	}
 	enroll.Flags().StringVar(&pcrs, "pcrs", "", "PCRs to bind, e.g. 0+7+14 (default: existing or platform profile)")
@@ -190,11 +186,78 @@ func (a *app) tpmCmd() *cobra.Command {
 		Short: "Change the TPM2 PIN, keeping the existing PCRs",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.mutate(cmd.Context(), plan.TPMEnroll{ChangePIN: true})
+			return a.tpmChangePIN(cmd.Context())
 		},
 	}
 	tpm.AddCommand(enroll, change)
 	return tpm
+}
+
+// passphraseOpts are the flags of `passphrase change`; zero values mean
+// the flag was not given.
+type passphraseOpts struct {
+	generate *string // words or letters; nil = type a passphrase
+	slot     *int
+	keymap   bool
+}
+
+// passphraseChange runs `passphrase change`.
+func (a *app) passphraseChange(ctx context.Context, o passphraseOpts) error {
+	req := plan.PassphraseChange{Generate: o.generate != nil, KeymapConfirmed: o.keymap}
+	if g := o.generate; g != nil {
+		if *g != ui.StyleWords && *g != ui.StyleLetters {
+			return refused(fmt.Sprintf(ui.MsgBadGenerate, *g))
+		}
+		a.genStyle = *g
+	}
+	if o.slot != nil {
+		if *o.slot < 0 || *o.slot > 31 {
+			return refused(fmt.Sprintf(ui.MsgBadSlot, *o.slot))
+		}
+		s := luks.SlotID(*o.slot)
+		req.Slot = &s
+	}
+	return a.runMutate(ctx, req)
+}
+
+// recoveryAdd runs `recovery add`.
+func (a *app) recoveryAdd(ctx context.Context, replace bool) error {
+	return a.runMutate(ctx, plan.RecoveryAdd{Replace: replace})
+}
+
+// tpmOpts are the flags of `tpm enroll`.
+type tpmOpts struct {
+	pcrs, pinMode string
+	expert        bool
+}
+
+// tpmEnroll runs `tpm enroll`.
+func (a *app) tpmEnroll(ctx context.Context, o tpmOpts) error {
+	req := plan.TPMEnroll{PinMode: o.pinMode, Expert: o.expert}
+	if o.pcrs != "" {
+		p, err := parsePCRs(o.pcrs)
+		if err != nil {
+			return err
+		}
+		req.PCRs = p
+	}
+	if o.pinMode != "" && o.pinMode != "yes" && o.pinMode != "direct" {
+		return refused(fmt.Sprintf(ui.MsgBadPinMode, o.pinMode))
+	}
+	return a.runMutate(ctx, req)
+}
+
+// tpmChangePIN runs `tpm change-pin`.
+func (a *app) tpmChangePIN(ctx context.Context) error {
+	return a.runMutate(ctx, plan.TPMEnroll{ChangePIN: true})
+}
+
+// runMutate hands req to mutate, or to the test seam mutateFn when set.
+func (a *app) runMutate(ctx context.Context, req plan.Request) error {
+	if a.mutateFn != nil {
+		return a.mutateFn(ctx, req)
+	}
+	return a.mutate(ctx, req)
 }
 
 // parsePCRs parses "0+7+14" (commas also accepted).

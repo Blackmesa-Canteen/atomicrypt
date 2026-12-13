@@ -1,0 +1,32 @@
+atomicrypt                                                                                          
+╭───────────────────────╮╭─────────────────────────────────────────────────────────────────────────╮
+│LUKS volumes           ││/dev/sdb1  UUID 11111111-2222-3333-4444-555555555555                     │
+│                       ││  SLOT  KIND      TOKEN  PIN/FORMAT  PCRS                                │
+│  /dev/nvme0n1p3       ││  0     password  -      -           -                                   │
+│    system disk        ││                                                                         │
+│    open as luks-1111  ││Findings                                                                 │
+│> /dev/sdb1            ││  1. [WARNING] There is no recovery key. If you forget the passphrase,   │
+│    data disk          ││     the data is lost.                                                   │
+│    not open           ││     device: /dev/sdb1                                                   │
+│                       ││     suggested: atomicrypt recovery add --device /dev/sdb1               │
+│                       ││  2. [WARNING] Only one method can be typed at the boot prompt.          │
+│                       ││     device: /dev/sdb1                                                   │
+│                       ││     suggested: atomicrypt recovery add --device /dev/sdb1               │
+│                       ││                                                                         │
+│                       ││System                                                                   │
+│                       ││  platform:        fedora-atomic                                         │
+│                       ││  systemd:         258                                                   │
+│                       ││  cryptsetup:      2.8.1                                                 │
+│                       ││  TPM2 present:    yes                                                   │
+│                       ││  Secure Boot:     yes                                                   │
+│                       ││  TPM lockout:     unknown                                               │
+│                       ││  desktop keymap:  us                                                    │
+│                       ││  boot keymap:     us                                                    │
+│                       ││                                                                         │
+│                       ││Deployments                                                              │
+│                       ││  DEPLOYMENT             SYSTEMD  TPM2 IN INITRAMFS  KEYMAP              │
+│                       ││  fedora:abc.0 (booted)  258      yes                unknown             │
+│                       ││                                                                         │
+│                       ││                                                                         │
+╰───────────────────────╯╰─────────────────────────────────────────────────────────────────────────╯
+up/down or j/k: select · enter: actions · r: re-read · ?: help · q: quit                            

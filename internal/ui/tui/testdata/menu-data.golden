@@ -1,0 +1,24 @@
+atomicrypt                                                                                          
+╭───────────────────────╮╭─────────────────────────────────────────────────────────────────────────╮
+│LUKS volumes           ││Actions for /dev/sdb1                                                    │
+│                       ││                                                                         │
+│  /dev/nvme0n1p3       ││  passphrase change             type a new passphrase                    │
+│    system disk        ││> passphrase change --generate  generate a new passphrase (words)        │
+│    open as luks-1111  ││  datadisk auto-unlock          unlock at boot with a key file           │
+│> /dev/sdb1            ││                                                                         │
+│    data disk          ││                                                                         │
+│    not open           ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+╰───────────────────────╯╰─────────────────────────────────────────────────────────────────────────╯
+up/down or j/k: select · enter: run · esc: back                                                     

@@ -1,0 +1,32 @@
+atomicrypt                                                                                          
+╭───────────────────────╮╭─────────────────────────────────────────────────────────────────────────╮
+│LUKS volumes           ││/dev/nvme0n1p3 [root volume]  UUID 11111111-2222-3333-4444-555555555555  │
+│                       ││  SLOT  KIND      TOKEN                    PIN/FORMAT   PCRS             │
+│> /dev/nvme0n1p3       ││  0     password  -                        -            -                │
+│    system disk        ││  1     tpm2      systemd-tpm2 (id 0)      PIN, pbkdf2  0+7+14           │
+│    open as luks-1111  ││  2     recovery  systemd-recovery (id 1)  -            -                │
+│  /dev/sdb1            ││                                                                         │
+│    data disk          ││Findings                                                                 │
+│    not open           ││  No findings.                                                           │
+│                       ││                                                                         │
+│                       ││System                                                                   │
+│                       ││  platform:        fedora-atomic                                         │
+│                       ││  systemd:         258                                                   │
+│                       ││  cryptsetup:      2.8.1                                                 │
+│                       ││  TPM2 present:    yes                                                   │
+│                       ││  Secure Boot:     yes                                                   │
+│                       ││  TPM lockout:     unknown                                               │
+│                       ││  desktop keymap:  us                                                    │
+│                       ││  boot keymap:     us                                                    │
+│                       ││                                                                         │
+│                       ││Deployments                                                              │
+│                       ││  DEPLOYMENT             SYSTEMD  TPM2 IN INITRAMFS  KEYMAP              │
+│                       ││  fedora:abc.0 (booted)  258      yes                unknown             │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+│                       ││                                                                         │
+╰───────────────────────╯╰─────────────────────────────────────────────────────────────────────────╯
+up/down or j/k: select · enter: actions · r: re-read · ?: help · q: quit                            

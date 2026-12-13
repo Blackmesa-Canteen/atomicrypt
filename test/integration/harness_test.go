@@ -151,7 +151,13 @@ type session struct {
 // start launches atomicrypt on a PTY in line mode (--accessible).
 func start(t *testing.T, state string, args ...string) *session {
 	t.Helper()
-	cmd := exec.Command(binPath, append([]string{"--accessible"}, args...)...)
+	return startPTY(t, state, append([]string{"--accessible"}, args...)...)
+}
+
+// startPTY launches atomicrypt on a PTY with exactly args.
+func startPTY(t *testing.T, state string, args ...string) *session {
+	t.Helper()
+	cmd := exec.Command(binPath, args...)
 	cmd.Env = append(os.Environ(), "ATOMICRYPT_TEST_STATEDIR="+state, "TERM=xterm", "NO_COLOR=1")
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 50, Cols: 200})
 	if err != nil {

@@ -1,0 +1,30 @@
+atomicrypt                                                  
+╭──────────────────────────────────────────────────────────╮
+│LUKS volumes                                              │
+│                                                          │
+│> /dev/nvme0n1p3                                          │
+│    system disk                                           │
+│    open as luks-1111                                     │
+│  /dev/sdb1                                               │
+│    data disk                                             │
+│    not open                                              │
+╰──────────────────────────────────────────────────────────╯
+╭──────────────────────────────────────────────────────────╮
+│/dev/nvme0n1p3 [root volume]  UUID                        │
+│11111111-2222-3333-4444-555555555555                      │
+│  SLOT  KIND      TOKEN                    PIN/FORMAT     │
+│     PCRS                                                 │
+│  0     password  -                        -            - │
+│  1     tpm2      systemd-tpm2 (id 0)      PIN, pbkdf2    │
+│     0+7+14                                               │
+│  2     recovery  systemd-recovery (id 1)  -            - │
+│                                                          │
+│Findings                                                  │
+│  No findings.                                            │
+│                                                          │
+│System                                                    │
+│  platform:        fedora-atomic                          │
+│... more below; full report: atomicrypt status            │
+╰──────────────────────────────────────────────────────────╯
+up/down or j/k: select · enter: actions · r: re-read · ?:   
+help · q: quit                                              

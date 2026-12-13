@@ -1,0 +1,41 @@
+System
+  platform:        fedora
+  systemd:         258
+  cryptsetup:      unknown
+  TPM2 present:    yes
+  Secure Boot:     yes
+  TPM lockout:     unknown
+  desktop keymap:  us
+  boot keymap:     us
+
+Volumes
+
+/dev/sys [root volume]  UUID 11111111-2222-3333-4444-555555555555
+  SLOT  KIND      TOKEN                PIN/FORMAT   PCRS
+  0     password  -                    -            -
+  1     tpm2      systemd-tpm2 (id 0)  PIN, pbkdf2  7
+
+/dev/data  UUID 11111111-2222-3333-4444-555555555555
+  SLOT  KIND      TOKEN  PIN/FORMAT  PCRS
+  0     password  -      -           -
+
+/dev/bad
+  could not read the header: luksDump failed
+
+Deployments
+  DEPLOYMENT         SYSTEMD  TPM2 IN INITRAMFS  KEYMAP
+  kernel-1 (booted)  258      yes                unknown
+
+Findings
+  1. [WARNING] There is no recovery key. If you forget the passphrase, the data is lost.
+     device: /dev/sys
+     suggested: atomicrypt recovery add --device /dev/sys
+  2. [WARNING] Only one method can be typed at the boot prompt.
+     device: /dev/sys
+     suggested: atomicrypt recovery add --device /dev/sys
+  3. [WARNING] There is no recovery key. If you forget the passphrase, the data is lost.
+     device: /dev/data
+     suggested: atomicrypt recovery add --device /dev/data
+  4. [WARNING] Only one method can be typed at the boot prompt.
+     device: /dev/data
+     suggested: atomicrypt recovery add --device /dev/data

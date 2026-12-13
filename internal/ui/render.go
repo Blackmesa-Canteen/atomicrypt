@@ -223,8 +223,40 @@ func orUnknown(s string) string {
 
 // RenderStatus prints the status report as text.
 func (u *UI) RenderStatus(r status.Report) {
+	u.statusSystem(r.Facts)
+	fmt.Fprintf(u.Out, "\n%s\n", u.bold(msgStatusVolumes))
+	if len(r.Volumes) == 0 {
+		fmt.Fprintf(u.Out, "  %s\n", msgStatusNoVols)
+	}
+	for _, sv := range r.Volumes {
+		fmt.Fprintln(u.Out)
+		u.statusVolume(sv)
+	}
+	u.statusDeployments(r.Facts)
+	u.statusFindings(r.Findings)
+}
+
+// RenderVolumeStatus prints the part of the status report that concerns
+// volume i (the dashboard's detail pane): its slot table, the findings for
+// it and the system-wide ones (an intent record always), then the system
+// facts and deployments. The sections are the same as in RenderStatus.
+func (u *UI) RenderVolumeStatus(r status.Report, i int) {
+	sv := r.Volumes[i]
+	u.statusVolume(sv)
+	var fs []status.Finding
+	for _, fd := range r.Findings {
+		if fd.Device == "" || fd.Device == sv.Device || fd.Code == status.IntentPresent {
+			fs = append(fs, fd)
+		}
+	}
+	u.statusFindings(fs)
+	fmt.Fprintln(u.Out)
+	u.statusSystem(r.Facts)
+	u.statusDeployments(r.Facts)
+}
+
+func (u *UI) statusSystem(f probe.Facts) {
 	w := u.Out
-	f := r.Facts
 	fmt.Fprintf(w, "%s\n", u.bold(msgStatusSystem))
 	fmt.Fprintf(w, "  platform:        %s\n", orUnknown(f.Platform))
 	fmt.Fprintf(w, "  systemd:         %s\n", versionOrUnknown(f.SystemdVersion))
@@ -238,40 +270,44 @@ func (u *UI) RenderStatus(r status.Report) {
 	}
 	fmt.Fprintf(w, "  desktop keymap:  %s\n", orUnknown(f.DesktopKeymap))
 	fmt.Fprintf(w, "  boot keymap:     %s\n", orUnknown(f.BootKeymap))
+}
 
-	fmt.Fprintf(w, "\n%s\n", u.bold(msgStatusVolumes))
-	if len(r.Volumes) == 0 {
-		fmt.Fprintf(w, "  %s\n", msgStatusNoVols)
+func (u *UI) statusVolume(sv status.Volume) {
+	w := u.Out
+	root := ""
+	if sv.Root {
+		root = " [root volume]"
 	}
-	for _, sv := range r.Volumes {
-		root := ""
-		if sv.Root {
-			root = " [root volume]"
-		}
-		if sv.Vol == nil {
-			fmt.Fprintf(w, "\n%s%s\n  could not read the header: %s\n", sv.Device, root, sv.Err)
-			continue
-		}
-		fmt.Fprintf(w, "\n%s%s  UUID %s\n", sv.Device, root, sv.Vol.UUID)
-		slotTable(w, sv.Vol, "", nil)
+	if sv.Vol == nil {
+		fmt.Fprintf(w, "%s%s\n  could not read the header: %s\n", sv.Device, root, sv.Err)
+		return
 	}
+	fmt.Fprintf(w, "%s%s  UUID %s\n", sv.Device, root, sv.Vol.UUID)
+	slotTable(w, sv.Vol, "", nil)
+}
 
-	if len(f.Deployments) > 0 {
-		fmt.Fprintf(w, "\n%s\n", u.bold(msgStatusDeploys))
-		tw := newTab(w)
-		fmt.Fprintln(tw, "  DEPLOYMENT\tSYSTEMD\tTPM2 IN INITRAMFS\tKEYMAP")
-		for _, d := range f.Deployments {
-			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", status.DeploymentLabel(d),
-				versionOrUnknown(d.SystemdVersion), triState(d.TPM2Support), orUnknown(d.Keymap))
-		}
-		_ = tw.Flush()
+func (u *UI) statusDeployments(f probe.Facts) {
+	if len(f.Deployments) == 0 {
+		return
 	}
+	w := u.Out
+	fmt.Fprintf(w, "\n%s\n", u.bold(msgStatusDeploys))
+	tw := newTab(w)
+	fmt.Fprintln(tw, "  DEPLOYMENT\tSYSTEMD\tTPM2 IN INITRAMFS\tKEYMAP")
+	for _, d := range f.Deployments {
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", status.DeploymentLabel(d),
+			versionOrUnknown(d.SystemdVersion), triState(d.TPM2Support), orUnknown(d.Keymap))
+	}
+	_ = tw.Flush()
+}
 
+func (u *UI) statusFindings(fs []status.Finding) {
+	w := u.Out
 	fmt.Fprintf(w, "\n%s\n", u.bold(msgStatusFindings))
-	if len(r.Findings) == 0 {
+	if len(fs) == 0 {
 		fmt.Fprintf(w, "  %s\n", msgStatusNoFind)
 	}
-	for i, fd := range r.Findings {
+	for i, fd := range fs {
 		msg, cmd := Describe(fd)
 		fmt.Fprintf(w, "  %d. [%s] %s\n", i+1, strings.ToUpper(string(fd.Severity)), msg)
 		if fd.Device != "" {
