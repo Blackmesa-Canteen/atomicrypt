@@ -1,0 +1,61 @@
+{
+   "blockdevices": [
+      {
+         "name": "zram0",
+         "path": "/dev/zram0",
+         "fstype": "swap",
+         "uuid": "11110000-0000-0000-0000-000000000000",
+         "type": "disk",
+         "mountpoints": [
+             "[SWAP]"
+         ]
+      },{
+         "name": "nvme0n1",
+         "path": "/dev/nvme0n1",
+         "fstype": null,
+         "uuid": null,
+         "type": "disk",
+         "mountpoints": [],
+         "children": [
+            {
+               "name": "nvme0n1p1",
+               "path": "/dev/nvme0n1p1",
+               "fstype": "vfat",
+               "uuid": "ABCD-1234",
+               "type": "part",
+               "mountpoints": [
+                   "/boot/efi"
+               ]
+            },{
+               "name": "nvme0n1p2",
+               "path": "/dev/nvme0n1p2",
+               "fstype": "ext4",
+               "uuid": "11110000-0000-0000-0000-000000000001",
+               "type": "part",
+               "mountpoints": [
+                   "/boot"
+               ]
+            },{
+               "name": "nvme0n1p3",
+               "path": "/dev/nvme0n1p3",
+               "fstype": "crypto_LUKS",
+               "uuid": "11110000-0000-0000-0000-000000000002",
+               "type": "part",
+               "mountpoints": [],
+               "children": [
+                  {
+                     "name": "luks-11110000-0000-0000-0000-000000000002",
+                     "path": "/dev/mapper/luks-11110000-0000-0000-0000-000000000002",
+                     "fstype": "btrfs",
+                     "uuid": "11110000-0000-0000-0000-000000000003",
+                     "type": "crypt",
+                     "mountpoints": [
+                         "/var/home", "/var", "/sysroot/ostree/deploy/default/var", "/sysroot", "/etc"
+                     ]
+                  }
+               ]
+            }
+         ]
+      }
+   ]
+}

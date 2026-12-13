@@ -1,0 +1,452 @@
+package execute
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/luks"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/plan"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/runner"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/secret"
+)
+
+// IntentVersion is the schema version of Intent records written by Run.
+const IntentVersion = 1
+
+func (o Outcome) String() string {
+	switch o {
+	case Done:
+		return "done"
+	case Failed:
+		return "failed"
+	case Aborted:
+		return "aborted"
+	case Interrupted:
+		return "interrupted"
+	}
+	return "outcome(" + strconv.Itoa(int(o)) + ")"
+}
+
+// mutating reports whether a step changes the header (intent is written first).
+func mutating(a plan.Action) bool {
+	switch a {
+	case plan.ActAddPassphrase, plan.ActKillSlot, plan.ActEnrollTPM2, plan.ActEnrollRecovery, plan.ActWipeSlots:
+		return true
+	}
+	return false
+}
+
+type run struct {
+	e        *Executor
+	p        *plan.Plan
+	bg       context.Context // never cancelled: children and rollbacks run to completion
+	started  time.Time
+	resolved map[string]string
+	expected *luks.Volume // last verified snapshot
+	last     *luks.Volume // last snapshot taken
+	done     []int        // completed mutating steps whose rollback is pending
+	pnr      string       // ID of the point-of-no-return step once it took effect
+	changed  bool         // a mutation of ours may have taken effect
+	secret   []byte
+}
+
+// stepStatus classifies how a step ended.
+type stepStatus int
+
+const (
+	stepOK        stepStatus = iota
+	stepUnchanged            // failed, header unchanged: safe to roll back
+	stepApplied              // failed, but its expected effect is observed
+	stepUnknown              // header is in an unexpected state: stop, touch nothing
+)
+
+// Run executes p. It never returns with a secret still in memory.
+func (e *Executor) Run(ctx context.Context, p *plan.Plan) Result {
+	r := &run{e: e, p: p, bg: context.WithoutCancel(ctx), resolved: map[string]string{}}
+	defer func() {
+		secret.Zero(r.secret)
+		r.secret = nil
+	}()
+	if e.Runner == nil || e.Read == nil || e.Journal == nil || e.UI == nil {
+		return Result{Outcome: Failed, Err: errors.New("execute: executor is missing a required dependency")}
+	}
+	if err := plan.Check(p); err != nil {
+		return Result{Outcome: Failed, Err: fmt.Errorf("execute: plan fails the safety check: %w", err)}
+	}
+	r.started = r.now()
+
+	cur, err := r.read()
+	if err != nil {
+		return r.result(Failed, err)
+	}
+	if err := sameState(&p.Before, cur); err != nil {
+		return r.result(Failed, fmt.Errorf("the volume changed since the plan was made: %w", err))
+	}
+	r.expected = cur
+
+	for i := range p.Steps {
+		st := &p.Steps[i]
+		if err := ctx.Err(); err != nil {
+			return r.fail(i, true, fmt.Errorf("aborted before step %q: %w", st.ID, err))
+		}
+		if st.Action == plan.ActGenerateSecret {
+			if aborted, err := r.generate(ctx, st); err != nil {
+				return r.fail(i, aborted, err)
+			}
+			continue
+		}
+		status, aborted, err := r.step(ctx, i, st)
+		if st.UsesSecret {
+			secret.Zero(r.secret) // no later step needs it
+			r.secret = nil
+		}
+		switch status {
+		case stepOK:
+			if mutating(st.Action) && st.Rollback != nil {
+				r.done = append(r.done, i)
+			}
+			if st.PointOfNoReturn {
+				r.pnr = st.ID
+			}
+		case stepUnchanged:
+			return r.fail(i, aborted, err)
+		case stepApplied:
+			if st.PointOfNoReturn {
+				r.pnr = st.ID
+				return r.interrupted(i+1, err)
+			}
+			if st.Rollback != nil {
+				r.done = append(r.done, i)
+			}
+			return r.fail(i+1, aborted, err)
+		default:
+			return r.interruptedOrFailed(i, err)
+		}
+	}
+	if err := e.Journal.Clear(); err != nil {
+		e.UI.Warn("the change is complete, but the intent record could not be removed: " + err.Error())
+	}
+	return r.result(Done, nil)
+}
+
+func (r *run) now() time.Time {
+	if r.e.Now != nil {
+		return r.e.Now()
+	}
+	return time.Now()
+}
+
+func (r *run) result(o Outcome, err error) Result {
+	return Result{Outcome: o, Final: r.last, Err: err}
+}
+
+func (r *run) read() (*luks.Volume, error) {
+	v, err := r.e.Read(r.bg, r.p.Device)
+	if err != nil {
+		return nil, fmt.Errorf("re-reading the LUKS header: %w", err)
+	}
+	if v == nil {
+		return nil, errors.New("re-reading the LUKS header returned nothing")
+	}
+	r.last = v
+	return v, nil
+}
+
+func (r *run) generate(ctx context.Context, st *plan.Step) (aborted bool, err error) {
+	if r.e.Generate == nil {
+		return false, errors.New("no secret generator configured")
+	}
+	sec, err := r.e.Generate()
+	if err != nil {
+		secret.Zero(sec)
+		return false, fmt.Errorf("generating the passphrase: %w", err)
+	}
+	r.secret = sec
+	r.audit(st, nil, 0, nil)
+	if err := r.e.UI.ShowSecret(ctx, "new disk passphrase", sec); err != nil {
+		return true, fmt.Errorf("the generated passphrase was not confirmed; nothing was changed: %w", err)
+	}
+	return false, nil
+}
+
+// step runs one non-generate step with pre/post checks and retries.
+func (r *run) step(ctx context.Context, idx int, st *plan.Step) (stepStatus, bool, error) {
+	pre, err := r.read()
+	if err != nil {
+		return stepUnknown, false, err
+	}
+	if err := sameState(r.expected, pre); err != nil {
+		return stepUnknown, false, fmt.Errorf("I6: unexpected change before step %q (another tool?): %w", st.ID, err)
+	}
+	cmd, err := r.command(st)
+	if err != nil {
+		return stepUnchanged, false, err
+	}
+	if mutating(st.Action) {
+		if err := r.e.Journal.Write(r.intent(idx, st.ID)); err != nil {
+			return stepUnchanged, false, fmt.Errorf("writing the intent record: %w", err)
+		}
+		r.changed = true
+	}
+
+	attempts := max(st.Attempts, 1)
+	for a := 1; ; a++ {
+		if st.Prompt != "" {
+			r.e.UI.Banner(st.Prompt)
+		}
+		res, rerr := r.e.Runner.Run(r.bg, cmd)
+		r.audit(st, cmd.Args, res.ExitCode, rerr)
+		if rerr == nil && res.ExitCode == 0 {
+			break
+		}
+		cause := rerr
+		if cause == nil {
+			cause = fmt.Errorf("%s exited with status %d", cmd.Path, res.ExitCode)
+		}
+		post, err := r.read()
+		if err != nil {
+			return stepUnknown, false, err
+		}
+		if sameState(pre, post) == nil {
+			aborted := ctx.Err() != nil
+			if rerr != nil || a >= attempts || aborted {
+				return stepUnchanged, aborted, fmt.Errorf("step %q failed: %w", st.ID, cause)
+			}
+			r.e.UI.Warn(fmt.Sprintf("that did not work (attempt %d of %d); try again", a, attempts))
+			continue
+		}
+		if c, err := diff(pre, post); err == nil && match(c, st.Expect, r.resolved) == nil {
+			r.record(st, c, post)
+			return stepApplied, ctx.Err() != nil, fmt.Errorf("step %q reported failure but took effect: %w", st.ID, cause)
+		}
+		return stepUnknown, false, fmt.Errorf("step %q failed and left the header in an unexpected state: %w", st.ID, cause)
+	}
+
+	post, err := r.read()
+	if err != nil {
+		return stepUnknown, false, err
+	}
+	c, err := diff(pre, post)
+	if err == nil {
+		err = match(c, st.Expect, r.resolved)
+	}
+	if err != nil {
+		return stepUnknown, false, fmt.Errorf("I6: step %q left an unexpected state: %w", st.ID, err)
+	}
+	r.record(st, c, post)
+	return stepOK, false, nil
+}
+
+func (r *run) record(st *plan.Step, c change, post *luks.Volume) {
+	if len(c.added) == 1 {
+		r.resolved[plan.PlaceholderKey(plan.PHNewSlot, st.ID)] = strconv.Itoa(int(c.added[0].ID))
+	}
+	if len(c.addedTokens) == 1 {
+		r.resolved[plan.PlaceholderKey(plan.PHNewToken, st.ID)] = strconv.Itoa(c.addedTokens[0].ID)
+	}
+	r.expected = post
+}
+
+func (r *run) command(st *plan.Step) (runner.Cmd, error) {
+	args, err := plan.ResolveArgs(st.Cmd.Args, r.resolved)
+	if err != nil {
+		return runner.Cmd{}, err
+	}
+	cmd := runner.Cmd{Path: st.Cmd.Path, Args: args, Stdin: st.Cmd.Stdin}
+	if st.UsesSecret {
+		if len(r.secret) == 0 {
+			return runner.Cmd{}, errors.New("no generated secret available")
+		}
+		cmd.Secret = r.secret
+	}
+	return cmd, nil
+}
+
+// fail handles a failure that left the header in a known state. Steps from
+// index next on have not taken effect.
+func (r *run) fail(next int, aborted bool, cause error) Result {
+	if r.pnr != "" {
+		return r.interrupted(next, cause)
+	}
+	for len(r.done) > 0 {
+		i := r.done[len(r.done)-1]
+		if err := r.rollback(i); err != nil {
+			return r.interrupted(next, fmt.Errorf("%w; rollback of step %q failed: %v", cause, r.p.Steps[i].ID, err))
+		}
+		r.done = r.done[:len(r.done)-1]
+	}
+	if err := r.e.Journal.Clear(); err != nil {
+		r.e.UI.Warn("the volume is back to its previous state, but the intent record could not be removed: " + err.Error())
+	}
+	if aborted {
+		return r.result(Aborted, cause)
+	}
+	return r.result(Failed, cause)
+}
+
+func (r *run) rollback(i int) error {
+	rb := r.p.Steps[i].Rollback
+	pre, err := r.read()
+	if err != nil {
+		return err
+	}
+	if err := sameState(r.expected, pre); err != nil {
+		return fmt.Errorf("I6: unexpected change before rollback: %w", err)
+	}
+	cmd, err := r.command(rb)
+	if err != nil {
+		return err
+	}
+	if err := r.e.Journal.Write(r.intent(i+1, rb.ID)); err != nil {
+		return fmt.Errorf("writing the intent record: %w", err)
+	}
+	r.e.UI.Info("rolling back: " + rb.Description)
+	var res runner.Result
+	for a := 1; a <= max(rb.Attempts, 1); a++ {
+		res, err = r.e.Runner.Run(r.bg, cmd)
+		r.audit(rb, cmd.Args, res.ExitCode, err)
+		if err == nil && res.ExitCode == 0 {
+			break
+		}
+		if post, rerr := r.read(); rerr != nil || sameState(pre, post) != nil {
+			break // something happened; the post-check below decides
+		}
+	}
+	post, rerr := r.read()
+	if rerr != nil {
+		return rerr
+	}
+	c, derr := diff(pre, post)
+	if derr == nil {
+		derr = match(c, rb.Expect, r.resolved)
+	}
+	if derr != nil {
+		if err == nil && res.ExitCode != 0 {
+			err = fmt.Errorf("%s exited with status %d", cmd.Path, res.ExitCode)
+		}
+		return errors.Join(err, derr)
+	}
+	r.expected = post
+	return nil
+}
+
+// interruptedOrFailed stops without touching the header after an unexpected
+// state. With no mutation of ours in play there is nothing to resume.
+func (r *run) interruptedOrFailed(idx int, cause error) Result {
+	if !r.changed {
+		return r.result(Failed, cause)
+	}
+	return r.interrupted(idx, cause)
+}
+
+// interrupted keeps the intent record, updated with how to finish or revert.
+func (r *run) interrupted(next int, cause error) Result {
+	id := ""
+	if next < len(r.p.Steps) {
+		id = r.p.Steps[next].ID
+	}
+	in := r.intent(next, id)
+	if err := r.e.Journal.Write(in); err != nil {
+		cause = errors.Join(cause, fmt.Errorf("updating the intent record: %w", err))
+	}
+	return r.result(Interrupted, cause)
+}
+
+// intent describes the run as of step idx (which has not taken effect yet);
+// stepID names the step about to run (a main step or a rollback).
+func (r *run) intent(idx int, stepID string) Intent {
+	in := Intent{
+		Version:   IntentVersion,
+		Op:        r.p.Op,
+		Device:    r.p.Device,
+		UUID:      r.p.UUID,
+		StepIndex: idx,
+		StepID:    stepID,
+		Resolved:  make(map[string]string, len(r.resolved)),
+		StartedAt: r.started.UTC().Format(time.RFC3339),
+	}
+	for k, v := range r.resolved {
+		in.Resolved[k] = v
+	}
+	var finish []string
+	for i := idx; i < len(r.p.Steps); i++ {
+		if st := &r.p.Steps[i]; st.Cmd.Path != "" {
+			finish = append(finish, r.render(st.Cmd))
+		}
+	}
+	if len(finish) == 0 {
+		in.FinishCmd = "nothing left to do"
+	} else {
+		in.FinishCmd = strings.Join(finish, " && ")
+	}
+	if r.pnr != "" {
+		in.RevertCmd = fmt.Sprintf("not possible: step %q already removed the old unlock method", r.pnr)
+		return in
+	}
+	var revert []string
+	if idx < len(r.p.Steps) && r.p.Steps[idx].Rollback != nil && r.p.Steps[idx].ID == stepID {
+		// The step about to run may complete before a crash.
+		revert = append(revert, "if step "+stepID+" completed: "+r.render(r.p.Steps[idx].Rollback.Cmd))
+	}
+	for j := len(r.done) - 1; j >= 0; j-- {
+		if rb := r.p.Steps[r.done[j]].Rollback; rb != nil {
+			revert = append(revert, r.render(rb.Cmd))
+		}
+	}
+	if len(revert) == 0 {
+		in.RevertCmd = "nothing to revert"
+	} else {
+		in.RevertCmd = strings.Join(revert, " && ")
+	}
+	return in
+}
+
+// render formats a command for humans, resolving placeholders where known.
+func (r *run) render(c runner.Cmd) string {
+	parts := []string{c.Path}
+	for _, a := range c.Args {
+		if v, err := plan.ResolveArgs([]string{a}, r.resolved); err == nil {
+			a = v[0]
+		} else {
+			a = strings.NewReplacer("{"+plan.PHNewSlot+":", "<slot added by step ", "{"+plan.PHNewToken+":", "<token added by step ", "}", ">").Replace(a)
+		}
+		parts = append(parts, shellQuote(a))
+	}
+	return strings.Join(parts, " ")
+}
+
+func shellQuote(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t\n'\"\\$`;&|<>()*?![]{}#~") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// audit appends one line per command attempt. It never logs Cmd.Secret.
+func (r *run) audit(st *plan.Step, args []string, exit int, err error) {
+	if r.e.Audit == nil {
+		return
+	}
+	if err != nil {
+		exit = -1
+	}
+	argv := ""
+	if st.Cmd.Path != "" {
+		parts := []string{st.Cmd.Path}
+		for _, a := range args {
+			parts = append(parts, shellQuote(a))
+		}
+		argv = strings.Join(parts, " ")
+	}
+	line := fmt.Sprintf("%s uuid=%s op=%s step=%s action=%s exit=%d argv=%q",
+		r.now().UTC().Format(time.RFC3339), r.p.UUID, r.p.Op, st.ID, st.Action, exit, argv)
+	if err != nil {
+		line += fmt.Sprintf(" error=%q", err.Error())
+	}
+	_, _ = io.WriteString(r.e.Audit, line+"\n")
+}

@@ -1,0 +1,40 @@
+{
+  "deployments": [
+    {
+      "id": "default-ed26bde0f158f4ef656ff1028c38f39f7867d89bf8e87c28c0770e6d80170345.0",
+      "osname": "default",
+      "checksum": "ed26bde0f158f4ef656ff1028c38f39f7867d89bf8e87c28c0770e6d80170345",
+      "booted": false,
+      "staged": true,
+      "pinned": false,
+      "base-checksum": null,
+      "version": "45.20261208.1",
+      "container-image-reference": "ostree-image-signed:docker://ghcr.io/ublue-os/aurora-dx-nvidia-open:stable",
+      "timestamp": 1796692763
+    },
+    {
+      "id": "default-4a4c311cd8608f0de1226e222d42ee432a95f13ada1df588ab240c365c0eb46f.0",
+      "osname": "default",
+      "checksum": "4a4c311cd8608f0de1226e222d42ee432a95f13ada1df588ab240c365c0eb46f",
+      "booted": true,
+      "staged": false,
+      "pinned": false,
+      "base-checksum": null,
+      "version": "45.20261201.1",
+      "container-image-reference": "ostree-image-signed:docker://ghcr.io/ublue-os/aurora-dx-nvidia-open:stable",
+      "timestamp": 1796088631
+    },
+    {
+      "id": "default-ba394807908f15cbd873e1df8b068b1d2fbd2bca152f08ea47366f9b0abe642d.0",
+      "osname": "default",
+      "checksum": "ba394807908f15cbd873e1df8b068b1d2fbd2bca152f08ea47366f9b0abe642d",
+      "booted": false,
+      "staged": false,
+      "pinned": false,
+      "base-checksum": null,
+      "version": "45.20261124.1",
+      "container-image-reference": "ostree-image-signed:docker://ghcr.io/ublue-os/aurora-dx-nvidia-open:stable",
+      "timestamp": 1795483153
+    }
+  ]
+}
