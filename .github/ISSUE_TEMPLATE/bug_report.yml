@@ -1,0 +1,44 @@
+name: Bug report
+description: Something did not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. If the bug could lock someone out of a volume or weaken security, use a private security advisory instead (see SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, what you got. Include the exit code.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: atomicrypt version
+      placeholder: "atomicrypt --version"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Distribution and variant
+      placeholder: "Fedora Kinoite 45, Aurora, Bazzite, Fedora Workstation ..."
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of `sudo atomicrypt status --json`
+      description: |
+        WARNING: review this output before posting. It can contain device paths, UUIDs, hostnames and keyslot layout. It never contains secrets, but redact anything you consider private.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant lines from /var/log/atomicrypt.log
+      description: Optional. Review before posting.
+      render: text

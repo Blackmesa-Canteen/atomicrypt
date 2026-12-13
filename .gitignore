@@ -1,0 +1,28 @@
+# build output
+/dist/
+/atomicrypt
+/bin/
+
+# test and coverage
+coverage.out
+coverage.html
+*.coverprofile
+*.test
+*.prof
+
+# disk images and VM lab state
+*.img
+*.qcow2
+*.raw
+test/vm/state/
+test/vm/*.state/
+test/vm/.cache/
+test/vm/*.log
+test/vm/swtpm*/
+test/vm/OVMF_VARS*.fd
+
+# editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
