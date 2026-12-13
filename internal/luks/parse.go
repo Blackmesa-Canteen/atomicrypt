@@ -2,6 +2,8 @@ package luks
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +21,18 @@ const maxSlots = 32
 type rawDump struct {
 	Keyslots map[string]json.RawMessage `json:"keyslots"`
 	Tokens   map[string]json.RawMessage `json:"tokens"`
+	Digests  map[string]json.RawMessage `json:"digests"`
+}
+
+// fingerprint hashes a JSON object after removing insignificant whitespace.
+func fingerprint(raw json.RawMessage) string {
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		buf.Reset()
+		buf.Write(raw)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return hex.EncodeToString(sum[:])
 }
 
 // Parse decodes `cryptsetup luksDump --dump-json-metadata` output.
@@ -39,12 +53,45 @@ func Parse(device, uuid string, jsonData []byte) (*Volume, error) {
 
 	v := &Volume{Device: device, UUID: uuid}
 	known := map[SlotID]bool{}
-	for k := range raw.Keyslots {
+	slotType := map[SlotID]string{}
+	slotFP := map[SlotID]string{}
+	for k, msg := range raw.Keyslots {
 		id, err := parseID(k, maxSlots)
 		if err != nil {
 			return nil, fmt.Errorf("luks: keyslot key %q: %w", k, err)
 		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(msg, &fields); err != nil || fields == nil {
+			return nil, fmt.Errorf("luks: keyslot %d: not a JSON object", id)
+		}
+		var typ string
+		if err := field(fields, &typ, "type"); err != nil {
+			return nil, fmt.Errorf("luks: keyslot %d: %w", id, err)
+		}
 		known[SlotID(id)] = true
+		slotType[SlotID(id)] = typ
+		slotFP[SlotID(id)] = fingerprint(msg)
+	}
+
+	// A keyslot unlocks the volume key only if a digest references it.
+	bound := map[SlotID]bool{}
+	for k, msg := range raw.Digests {
+		if _, err := parseID(k, 0); err != nil {
+			return nil, fmt.Errorf("luks: digest key %q: %w", k, err)
+		}
+		var d struct {
+			Keyslots []string `json:"keyslots"`
+		}
+		if err := json.Unmarshal(msg, &d); err != nil {
+			return nil, fmt.Errorf("luks: digest %s: %w", k, err)
+		}
+		for _, s := range d.Keyslots {
+			n, err := parseID(s, maxSlots)
+			if err != nil {
+				return nil, fmt.Errorf("luks: digest %s keyslots entry %q: %w", k, s, err)
+			}
+			bound[SlotID(n)] = true
+		}
 	}
 
 	for k, msg := range raw.Tokens {
@@ -56,6 +103,7 @@ func Parse(device, uuid string, jsonData []byte) (*Volume, error) {
 		if err != nil {
 			return nil, fmt.Errorf("luks: token %d: %w", id, err)
 		}
+		t.Fingerprint = fingerprint(msg)
 		for _, s := range t.Keyslots {
 			if !known[s] {
 				return nil, fmt.Errorf("luks: token %d references missing keyslot %d", id, s)
@@ -83,8 +131,14 @@ func Parse(device, uuid string, jsonData []byte) (*Volume, error) {
 		}
 	}
 	for id := range known {
-		s := Slot{ID: id, Kind: KindPassword, Token: first[id], Shared: count[id] > 1}
-		if s.Token != nil {
+		s := Slot{ID: id, Kind: KindPassword, Token: first[id], Shared: count[id] > 1,
+			Type: slotType[id], Unbound: !bound[id], Fingerprint: slotFP[id]}
+		switch {
+		case s.Type != KeyslotTypeLUKS2 || s.Unbound:
+			// Not an unlock method for the volume (reencryption keyslot,
+			// unbound key): never human, never touched.
+			s.Kind = KindOther
+		case s.Token != nil:
 			s.Kind = kindOf(s.Token.Type)
 		}
 		v.Slots = append(v.Slots, s)

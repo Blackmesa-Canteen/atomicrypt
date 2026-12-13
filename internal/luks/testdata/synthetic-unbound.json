@@ -1,0 +1,78 @@
+{
+    "keyslots": {
+        "0": {
+            "type": "luks2",
+            "key_size": 64,
+            "af": {
+                "type": "luks1",
+                "stripes": 4000,
+                "hash": "sha256"
+            },
+            "area": {
+                "type": "raw",
+                "offset": "32768",
+                "size": "258048",
+                "encryption": "aes-xts-plain64",
+                "key_size": 64
+            },
+            "kdf": {
+                "type": "pbkdf2",
+                "hash": "sha256",
+                "iterations": 1000,
+                "salt": "Klu1cA7yis6c+YZctT7V6jWIgnCDNPpxttkSHFWtjow="
+            }
+        },
+        "1": {
+            "type": "luks2",
+            "key_size": 64,
+            "af": {
+                "type": "luks1",
+                "stripes": 4000,
+                "hash": "sha256"
+            },
+            "area": {
+                "type": "raw",
+                "offset": "290816",
+                "size": "258048",
+                "encryption": "aes-xts-plain64",
+                "key_size": 64
+            },
+            "kdf": {
+                "type": "pbkdf2",
+                "hash": "sha256",
+                "iterations": 1000,
+                "salt": "TJSiUo0wjvHoJYWqNwWANX4+5DWGg6Qn2JD+f1rOFFQ="
+            }
+        }
+    },
+    "tokens": {},
+    "segments": {
+        "0": {
+            "type": "crypt",
+            "offset": "16777216",
+            "size": "dynamic",
+            "iv_tweak": "0",
+            "encryption": "aes-xts-plain64",
+            "sector_size": 4096
+        }
+    },
+    "digests": {
+        "0": {
+            "type": "pbkdf2",
+            "keyslots": [
+                "0"
+            ],
+            "segments": [
+                "0"
+            ],
+            "hash": "sha256",
+            "iterations": 1000,
+            "salt": "MAZENlKPH3sq/LqO7NH98TkmoYQlQCeKsdKUgoAx7Gg=",
+            "digest": "dpjSHx/6K8Ign9FWSLY08eBuYDG3xkAISI1QiQx+Oy8="
+        }
+    },
+    "config": {
+        "json_size": "12288",
+        "keyslots_size": "16744448"
+    }
+}

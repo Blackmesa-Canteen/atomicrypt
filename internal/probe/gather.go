@@ -46,10 +46,12 @@ func GatherWith(ctx context.Context, r runner.Runner, fsys fs.FS) (Facts, error)
 	cmdline := g.readString("proc/cmdline")
 	if out, ok := g.out(runner.Localectl, "status"); ok {
 		f.DesktopKeymap = parseLocalectlX11Layout(out)
+		f.DesktopVariant = parseLocalectlField(out, "X11 Variant")
 	}
-	f.BootKeymap = cmdlineValue(cmdline, "rd.vconsole.keymap", "vconsole.keymap")
-	if f.BootKeymap == "" {
-		f.BootKeymap = parseKeymapConf(g.readString("etc/vconsole.conf"))
+	if km := cmdlineValue(cmdline, "rd.vconsole.keymap", "vconsole.keymap"); km != "" {
+		f.BootKeymap, f.BootKeymapSource = km, KeymapFromCmdline
+	} else if km := parseKeymapConf(g.readString("etc/vconsole.conf")); km != "" {
+		f.BootKeymap, f.BootKeymapSource = km, KeymapFromVconsole
 	}
 
 	f.Devices = g.devices(cmdline)
@@ -289,10 +291,14 @@ func detectPlatform(osr map[string]string, ostree, ublueDir bool) (string, bool)
 
 // ---- keymaps ----
 
-func parseLocalectlX11Layout(out string) string {
+func parseLocalectlX11Layout(out string) string { return parseLocalectlField(out, "X11 Layout") }
+
+// parseLocalectlField returns the value of a "Key: value" line of
+// `localectl status`; "n/a" and absence give "".
+func parseLocalectlField(out, field string) string {
 	for _, line := range strings.Split(out, "\n") {
 		k, v, ok := strings.Cut(line, ":")
-		if ok && strings.TrimSpace(k) == "X11 Layout" {
+		if ok && strings.TrimSpace(k) == field {
 			v = strings.TrimSpace(v)
 			if v == "n/a" {
 				return ""
@@ -501,23 +507,36 @@ func (g *gatherer) bootCsum(rd rpmOstreeDeployment, cmdline string) string {
 	return ""
 }
 
-var systemdLibRE = regexp.MustCompile(`libsystemd-(?:shared|core)-(\d+)`)
+var (
+	systemdLibRE = regexp.MustCompile(`libsystemd-(?:shared|core)-(\d+)`)
+	// vconsoleRE finds etc/vconsole.conf as the file name at the end of an
+	// lsinitrd listing line.
+	vconsoleRE = regexp.MustCompile(`(?m)(?:^|\s)etc/vconsole\.conf\s*$`)
+)
 
 // fillFromImage inspects the initramfs image (path relative to the root, no
 // leading slash) with lsinitrd. Failures leave the fields unknown.
 func (g *gatherer) fillFromImage(d *Deployment, rel string) {
 	img := "/" + rel
-	if out, ok := g.out(runner.Lsinitrd, img); ok {
-		d.TPM2Support = No
-		if strings.Contains(out, "libcryptsetup-token-systemd-tpm2.so") && strings.Contains(out, "libtss2-esys") {
-			d.TPM2Support = Yes
-		}
-		if m := systemdLibRE.FindStringSubmatch(out); m != nil {
-			d.SystemdVersion, _ = strconv.Atoi(m[1])
-		}
+	out, ok := g.out(runner.Lsinitrd, img)
+	if !ok {
+		return // nothing is known about this initramfs
 	}
-	if out, ok := g.out(runner.Lsinitrd, "-f", "etc/vconsole.conf", img); ok {
-		d.Keymap = parseKeymapConf(out)
+	d.TPM2Support = No
+	if strings.Contains(out, "libcryptsetup-token-systemd-tpm2.so") && strings.Contains(out, "libtss2-esys") {
+		d.TPM2Support = Yes
+	}
+	if m := systemdLibRE.FindStringSubmatch(out); m != nil {
+		d.SystemdVersion, _ = strconv.Atoi(m[1])
+	}
+	if !vconsoleRE.MatchString(out) {
+		// No vconsole.conf in the image: the kernel default map ("us").
+		d.KeymapKnown = true
+		return
+	}
+	if conf, ok := g.out(runner.Lsinitrd, "-f", "etc/vconsole.conf", img); ok {
+		d.Keymap = parseKeymapConf(conf)
+		d.KeymapKnown = true
 	}
 }
 

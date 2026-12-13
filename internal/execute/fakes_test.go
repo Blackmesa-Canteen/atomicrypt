@@ -64,6 +64,12 @@ type fakeDisk struct {
 	uuid   string
 	slots  map[luks.SlotID]bool
 	tokens map[int]luks.Token
+	fp     map[luks.SlotID]string // slot fingerprints ("" when unset)
+	tfp    map[int]string         // token fingerprints
+	// enrolled: tokens added by systemd-cryptenroll --tpm2-device in this
+	// run. `open --token-only --token-id T` succeeds only for those, so a
+	// verify step can never be satisfied by a pre-existing token.
+	enrolled map[int]bool
 
 	calls   []runner.Cmd // Secret copied
 	secrets [][]byte
@@ -80,6 +86,7 @@ type fakeDisk struct {
 
 func newDisk(t *testing.T, specs ...sspec) *fakeDisk {
 	d := &fakeDisk{t: t, dev: testDev, uuid: testUUID, slots: map[luks.SlotID]bool{}, tokens: map[int]luks.Token{},
+		fp: map[luks.SlotID]string{}, tfp: map[int]string{}, enrolled: map[int]bool{},
 		fail: map[int]bool{}, applyFail: map[int]bool{}, runErr: map[int]error{},
 		before: map[int]func(*fakeDisk){}, after: map[int]func(*fakeDisk){}, events: new([]string)}
 	tid := 0
@@ -107,6 +114,7 @@ func (d *fakeDisk) volume() *luks.Volume {
 	slices.Sort(tids)
 	for _, id := range tids {
 		t := d.tokens[id]
+		t.Fingerprint = d.tfp[id]
 		t.Keyslots = slices.Clone(t.Keyslots)
 		if t.TPM2 != nil {
 			c := *t.TPM2
@@ -121,7 +129,7 @@ func (d *fakeDisk) volume() *luks.Volume {
 	}
 	slices.Sort(sids)
 	for _, id := range sids {
-		s := luks.Slot{ID: id, Kind: luks.KindPassword}
+		s := luks.Slot{ID: id, Kind: luks.KindPassword, Type: luks.KeyslotTypeLUKS2, Fingerprint: d.fp[id]}
 		n := 0
 		for i := range v.Tokens {
 			if slices.Contains(v.Tokens[i].Keyslots, id) {
@@ -175,24 +183,32 @@ func (d *fakeDisk) human(id luks.SlotID) bool {
 
 func (d *fakeDisk) removeSlot(id luks.SlotID) {
 	delete(d.slots, id)
+	delete(d.fp, id)
 	for tid, t := range d.tokens {
 		t.Keyslots = slices.DeleteFunc(t.Keyslots, func(k luks.SlotID) bool { return k == id })
 		if len(t.Keyslots) == 0 {
 			delete(d.tokens, tid)
+			delete(d.tfp, tid)
+			delete(d.enrolled, tid)
 		} else {
 			d.tokens[tid] = t
 		}
 	}
 }
 
-func (d *fakeDisk) addSlot(kind luks.SlotKind, tpm2 *luks.TPM2) luks.SlotID {
-	id := d.freeSlot()
+// addSlot adds a slot of kind at the lowest free ID; tid is its new token
+// (-1 for a password slot).
+func (d *fakeDisk) addSlot(kind luks.SlotKind, tpm2 *luks.TPM2) (id luks.SlotID, tid int) {
+	id = d.freeSlot()
 	d.slots[id] = true
+	d.fp[id] = fmt.Sprintf("slot-%d-gen-%d", id, len(d.calls))
+	tid = -1
 	if kind != luks.KindPassword {
-		tid := d.freeToken()
+		tid = d.freeToken()
 		d.tokens[tid] = luks.Token{ID: tid, Type: typeOf(kind), Keyslots: []luks.SlotID{id}, TPM2: tpm2}
+		d.tfp[tid] = fmt.Sprintf("token-%d-gen-%d", tid, len(d.calls))
 	}
-	return id
+	return id, tid
 }
 
 func (d *fakeDisk) Run(ctx context.Context, c runner.Cmd) (runner.Result, error) {
@@ -264,10 +280,13 @@ func (d *fakeDisk) apply(c runner.Cmd) int {
 				if len(c.Secret) == 0 {
 					return 1
 				}
-			} else if !slices.Contains(a, "--verify-passphrase") {
+			} else if c.Stdin != runner.StdinTTY || slices.Contains(a, "--verify-passphrase") {
+				// Typed: cryptsetup asks on the TTY (new passphrase twice);
+				// --verify-passphrase would also ask for the old one twice.
 				return 1
 			}
 			d.slots[nw] = true
+			d.fp[nw] = fmt.Sprintf("slot-%d-gen-%d", nw, len(d.calls))
 			return 0
 		case "open":
 			if !slices.Contains(a, "--test-passphrase") {
@@ -276,7 +295,7 @@ func (d *fakeDisk) apply(c runner.Cmd) int {
 			}
 			if tv, ok := flag(a, "--token-id"); ok {
 				id, _ := strconv.Atoi(tv)
-				if t, ok := d.tokens[id]; !ok || t.Type != luks.TokenTPM2 {
+				if t, ok := d.tokens[id]; !ok || t.Type != luks.TokenTPM2 || !d.enrolled[id] {
 					return 1
 				}
 			} else {
@@ -313,7 +332,8 @@ func (d *fakeDisk) apply(c runner.Cmd) int {
 					}
 				}
 			}
-			d.addSlot(luks.KindTPM2, &luks.TPM2{PIN: true, PinFormat: luks.PinArgon2id, PCRs: pcrs})
+			_, tid := d.addSlot(luks.KindTPM2, &luks.TPM2{PIN: true, PinFormat: luks.PinArgon2id, PCRs: pcrs})
+			d.enrolled[tid] = true
 			return 0
 		default:
 			for _, x := range a {
@@ -428,7 +448,7 @@ func facts() probe.Facts {
 	return probe.Facts{
 		SystemdVersion: 262, TPMPresent: probe.Yes, SecureBoot: probe.Yes, UBlue: true,
 		Lockout:       &probe.Lockout{MaxAuthFail: 32},
-		DesktopKeymap: "us", BootKeymap: "us",
+		DesktopKeymap: "us", BootKeymap: "us", BootKeymapSource: probe.KeymapFromCmdline,
 		Deployments: []probe.Deployment{{ID: "a", Booted: true, SystemdVersion: 262, TPM2Support: probe.Yes}},
 		Devices:     []probe.LUKSDevice{{Path: testDev, UUID: testUUID, Version: 2, IsRoot: true}},
 	}

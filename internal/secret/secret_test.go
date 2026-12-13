@@ -2,65 +2,201 @@ package secret
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
 )
 
-func TestFormat(t *testing.T) {
-	re := regexp.MustCompile(`^[` + Alphabet + `]{4}(-[` + Alphabet + `]{4}){6}$`)
+func TestGenerateLetters(t *testing.T) {
+	re := regexp.MustCompile(`^[` + Alphabet + `]{28}$`)
 	for i := 0; i < 200; i++ {
-		p, err := GeneratePassphrase()
+		p, err := GenerateLetters()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(p) != 34 || !re.Match(p) {
+		if len(p) != Length || Length != 28 || !re.Match(p) {
 			t.Fatalf("bad passphrase %q", p)
 		}
+	}
+	if p, err := GeneratePassphrase(); err != nil || len(p) != Length {
+		t.Fatalf("alias: %q %v", p, err)
+	}
+}
+
+func TestFormat(t *testing.T) {
+	in := []byte("kfthrxvbpdnesgcujtkxbhvrnfpd")
+	if got := string(Format(in)); got != "kfth rxvb pdne sgcu jtkx bhvr nfpd" {
+		t.Fatalf("Format = %q", got)
+	}
+	if string(in) != "kfthrxvbpdnesgcujtkxbhvrnfpd" {
+		t.Fatal("Format modified its input")
+	}
+	if got := string(Format([]byte("brunch verse"))); got != "brunch verse" {
+		t.Fatalf("words secret reformatted: %q", got)
+	}
+	if got := Format(nil); len(got) != 0 {
+		t.Fatalf("Format(nil) = %q", got)
+	}
+}
+
+func TestGenerateWords(t *testing.T) {
+	inList := map[string]bool{}
+	for _, w := range words {
+		inList[w] = true
+	}
+	for i := 0; i < 200; i++ {
+		p, err := GenerateWords()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := strings.Split(string(p), " ")
+		if len(ws) != WordCount || WordCount != 9 {
+			t.Fatalf("bad passphrase %q", p)
+		}
+		for _, w := range ws {
+			if !inList[w] {
+				t.Fatalf("word %q not in the list (%q)", w, p)
+			}
+		}
+	}
+}
+
+func TestWordList(t *testing.T) {
+	if len(words) != 408 {
+		t.Fatalf("%d words", len(words))
+	}
+	re := regexp.MustCompile(`^[` + Alphabet + `]+$`)
+	seen := map[string]bool{}
+	for _, w := range words {
+		if !re.MatchString(w) || seen[w] {
+			t.Fatalf("bad or duplicate word %q", w)
+		}
+		seen[w] = true
+	}
+	// Bits per word must give at least 78 bits in total.
+	if bits := float64(WordCount) * math.Log2(float64(len(words))); bits < 78 {
+		t.Fatalf("only %.1f bits", bits)
+	}
+}
+
+func TestWordListCorrupt(t *testing.T) {
+	good := strings.Join(words, "\n") + "\n"
+	for name, in := range map[string]string{
+		"short":     strings.Join(words[:407], "\n") + "\n",
+		"duplicate": strings.Join(append(slices.Clone(words[:407]), words[0]), "\n") + "\n",
+		"bad char":  strings.Replace(good, words[5], words[5]+"a", 1),
+		"uppercase": strings.Replace(good, words[5], strings.ToUpper(words[5]), 1),
+		"empty":     strings.Replace(good, "\n"+words[5]+"\n", "\n\n", 1),
+		"crlf":      strings.ReplaceAll(good, "\n", "\r\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseWordList(in)
+			if err == nil {
+				t.Fatal("corrupt list accepted")
+			}
+			// Errors never echo words (a word list entry is secret material
+			// once drawn).
+			for _, w := range words {
+				if strings.Contains(err.Error(), w) {
+					t.Fatalf("error %q contains a word", err)
+				}
+			}
+			defer func() {
+				if recover() == nil {
+					t.Error("mustParseWordList did not panic")
+				}
+			}()
+			mustParseWordList(in)
+		})
+	}
+	if _, err := parseWordList(good); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestErrorsCarryNoSecret(t *testing.T) {
+	err := errRandom(errors.New("entropy exhausted"))
+	if !strings.Contains(err.Error(), "random source") || regexp.MustCompile(`[`+Alphabet+`]{4} `).MatchString(err.Error()) {
+		t.Fatalf("unexpected error text %q", err)
+	}
+}
+
+// chiSquare checks that counts over n symbols look uniform.
+func chiSquare(t *testing.T, counts map[string]int, n int, bound float64) {
+	t.Helper()
+	if len(counts) != n {
+		t.Fatalf("only %d of %d symbols seen", len(counts), n)
+	}
+	total := 0
+	for _, c := range counts {
+		total += c
+	}
+	exp := float64(total) / float64(n)
+	chi := 0.0
+	for _, c := range counts {
+		d := float64(c) - exp
+		chi += d * d / exp
+	}
+	if chi > bound {
+		t.Fatalf("chi-square %.1f too high (bound %.0f)", chi, bound)
 	}
 }
 
 func TestDistribution(t *testing.T) {
-	const n = 20000 // passphrases; 28 symbols each
-	counts := map[byte]int{}
-	total := 0
-	for i := 0; i < n; i++ {
-		p, _ := GeneratePassphrase()
+	counts := map[string]int{}
+	for i := 0; i < 20000; i++ { // 28 symbols each
+		p, _ := GenerateLetters()
 		for _, c := range p {
-			if c != '-' {
-				counts[c]++
-				total++
-			}
+			counts[string(c)]++
 		}
 	}
-	if len(counts) != len(Alphabet) {
-		t.Fatalf("only %d symbols seen", len(counts))
-	}
-	exp := float64(total) / float64(len(Alphabet))
-	chi := 0.0
-	for i := 0; i < len(Alphabet); i++ {
-		d := float64(counts[Alphabet[i]]) - exp
-		chi += d * d / exp
-	}
 	// 16 degrees of freedom: p=0.999999 is about 45; use a loose bound.
-	if chi > 60 {
-		t.Fatalf("chi-square %.1f too high", chi)
+	chiSquare(t, counts, len(Alphabet), 60)
+}
+
+func TestWordDistribution(t *testing.T) {
+	counts := map[string]int{}
+	for i := 0; i < 20000; i++ { // 9 words each, ~441 per word
+		p, _ := GenerateWords()
+		for _, w := range strings.Split(string(p), " ") {
+			counts[w]++
+		}
 	}
+	// 407 degrees of freedom: mean 407, sd ~28.5; bound is ~7 sd above.
+	chiSquare(t, counts, len(words), 610)
 }
 
 func TestNoRepeats(t *testing.T) {
-	prev, _ := GeneratePassphrase()
-	for i := 0; i < 100; i++ {
-		p, _ := GeneratePassphrase()
-		if bytes.Equal(prev, p) {
-			t.Fatal("consecutive passphrases equal")
+	for _, gen := range []func() ([]byte, error){GenerateLetters, GenerateWords} {
+		prev, _ := gen()
+		for i := 0; i < 100; i++ {
+			p, _ := gen()
+			if bytes.Equal(prev, p) {
+				t.Fatal("consecutive passphrases equal")
+			}
+			prev = p
 		}
-		prev = p
+	}
+}
+
+func TestSamplerIndexUniformBounds(t *testing.T) {
+	var s sampler
+	defer s.zero()
+	for _, n := range []int{1, 17, 256, 257, 408, 65536} {
+		for i := 0; i < 2000; i++ {
+			v, err := s.index(n)
+			if err != nil || v < 0 || v >= n {
+				t.Fatalf("index(%d) = %d, %v", n, v, err)
+			}
+		}
 	}
 }
 

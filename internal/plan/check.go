@@ -40,12 +40,18 @@ func Simulate(p *Plan) (luks.Volume, error) {
 	return s.volume(&p.Before), nil
 }
 
+// tokenPlaceholderBase keeps simulated token IDs apart from simulated slot
+// IDs, so a slot argument that names a token (or vice versa) never matches
+// by accident.
+const tokenPlaceholderBase = 2 * PlaceholderBase
+
 type sim struct {
 	slots      map[luks.SlotID]luks.Slot
 	tokens     map[int]luks.Token
 	original   map[luks.SlotID]bool
 	values     map[string]string // placeholder key -> simulated value
 	newSlot    map[string]luks.SlotID
+	addedKind  map[string]luks.SlotKind // step ID -> kind of the slot it added
 	proven     map[luks.SlotID]bool
 	anyProven  bool
 	unverified map[string]bool
@@ -64,11 +70,12 @@ func newSim(v *luks.Volume) *sim {
 		original:   map[luks.SlotID]bool{},
 		values:     map[string]string{},
 		newSlot:    map[string]luks.SlotID{},
+		addedKind:  map[string]luks.SlotKind{},
 		proven:     map[luks.SlotID]bool{},
 		unverified: map[string]bool{},
 		stepIDs:    map[string]bool{},
 		nextSlot:   PlaceholderBase,
-		nextToken:  PlaceholderBase,
+		nextToken:  tokenPlaceholderBase,
 	}
 	for _, sl := range v.Slots {
 		sl.Token = nil // re-linked in volume()
@@ -158,6 +165,13 @@ func (s *sim) step(p *Plan, st *Step) error {
 			if !hasArg(args, "--token-only") {
 				return errors.New("verify-tpm2 argv needs --token-only")
 			}
+			// Only a TPM2 token enrolled in this run may be verified: a PIN
+			// accepted by some older token proves nothing about the new one.
+			tok, _ := flagValue(st.Cmd.Args, "--token-id")
+			ids := placeholderSteps([]string{tok}, PHNewToken)
+			if len(ids) != 1 || tok != Placeholder(PHNewToken, ids[0]) || s.addedKind[ids[0]] != luks.KindTPM2 {
+				return fmt.Errorf("verify-tpm2 --token-id %q is not the token of a TPM2 enrollment in this plan", tok)
+			}
 			s.tpmTries += st.Attempts
 			if s.tpmTries > 2 {
 				return errors.New("I9: more than two TPM PIN attempts per run")
@@ -190,6 +204,9 @@ func (s *sim) step(p *Plan, st *Step) error {
 		}
 		if st.PointOfNoReturn {
 			return errors.New("an adding step cannot be the point of no return")
+		}
+		if st.Action != ActAddPassphrase && len(e.AddedIDs) > 0 {
+			return fmt.Errorf("%s cannot choose its new slot ID; Expect.AddedIDs must be empty", st.Action)
 		}
 		if st.Action == ActAddPassphrase {
 			if len(e.AddedIDs) != 1 {
@@ -266,6 +283,17 @@ func (s *sim) checkCmd(p *Plan, st *Step) error {
 			return fmt.Errorf("I4: %s would authorize with a non-human method", a)
 		}
 	}
+	// A slot placeholder may only stand for a slot and a token placeholder
+	// only for a token: their run-time values are unrelated numbers.
+	for i, a := range st.Cmd.Args {
+		tokenArg := i > 0 && st.Cmd.Args[i-1] == "--token-id"
+		if strings.Contains(a, "{"+PHNewToken+":") && !tokenArg {
+			return fmt.Errorf("I6: token placeholder %q used where a slot is expected", a)
+		}
+		if strings.Contains(a, "{"+PHNewSlot+":") && tokenArg {
+			return fmt.Errorf("I6: slot placeholder %q used as --token-id", a)
+		}
+	}
 	fd3 := hasArg(st.Cmd.Args, "/dev/fd/3")
 	if st.UsesSecret != fd3 {
 		return errors.New("UsesSecret and /dev/fd/3 in argv must go together")
@@ -288,6 +316,9 @@ func (s *sim) prove(st *Step, args []string, afterAdd bool) error {
 		return errors.New("ProvenSlot and ProvenNewSlot are exclusive")
 	}
 	if st.ProvenNewSlot == st.ID && !afterAdd {
+		if len(st.Expect.Added) == 0 {
+			return errors.New("ProvenNewSlot names the step itself, which adds no slot")
+		}
 		return nil // handled after the addition
 	}
 	var id luks.SlotID
@@ -449,6 +480,7 @@ func (s *sim) add(st *Step) error {
 	}
 	s.slots[id] = sl
 	s.newSlot[st.ID] = id
+	s.addedKind[st.ID] = k
 	s.values[PlaceholderKey(PHNewSlot, st.ID)] = slotArg(id)
 	s.unverified[st.ID] = true
 	return nil

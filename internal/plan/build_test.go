@@ -2,6 +2,7 @@ package plan
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,7 +29,7 @@ func TestPassphraseChangeTyped(t *testing.T) {
 		t.Fatalf("steps %v", got)
 	}
 	golden := map[string]string{
-		"add":      cs262 + " luksAddKey --disable-external-tokens --key-slot 0 --new-key-slot 2 --verify-passphrase " + testDev,
+		"add":      cs262 + " luksAddKey --disable-external-tokens --key-slot 0 --new-key-slot 2 " + testDev,
 		"verify":   cs262 + " open --test-passphrase --disable-external-tokens --tries=1 --key-slot 2 " + testDev,
 		"kill-old": cs262 + " luksKillSlot -q " + testDev + " 0",
 	}
@@ -40,6 +41,12 @@ func TestPassphraseChangeTyped(t *testing.T) {
 	add, verify, kill := stepByID(p, "add"), stepByID(p, "verify"), stepByID(p, "kill-old")
 	if add.Cmd.Stdin != runner.StdinTTY || verify.Cmd.Stdin != runner.StdinTTY || kill.Cmd.Stdin != runner.StdinNull {
 		t.Error("stdin modes")
+	}
+	if !strings.Contains(add.Prompt, "CURRENT disk passphrase (slot 0) once, then the NEW passphrase twice") {
+		t.Errorf("add prompt %q", add.Prompt)
+	}
+	if !strings.Contains(verify.Prompt, "typed by hand exactly as at boot") {
+		t.Errorf("verify prompt %q", verify.Prompt)
 	}
 	if add.UsesSecret || !add.ProvesHuman || add.ProvenSlot == nil || *add.ProvenSlot != 0 || add.PointOfNoReturn {
 		t.Errorf("add flags: %+v", add)
@@ -95,6 +102,9 @@ func TestPassphraseChangeGenerated(t *testing.T) {
 	if !strings.Contains(add.Prompt, "CURRENT") {
 		t.Errorf("prompt %q", add.Prompt)
 	}
+	if v := stepByID(p, "verify"); !strings.Contains(v.Prompt, "exactly as shown") || !strings.Contains(v.Prompt, "single spaces") {
+		t.Errorf("verify prompt %q", v.Prompt)
+	}
 }
 
 func TestPassphraseChangeExplicitSlot(t *testing.T) {
@@ -118,7 +128,7 @@ func TestPassphraseChangeRefusals(t *testing.T) {
 	}
 	full[0] = pw(0)
 	mismatch := goodFacts()
-	mismatch.DesktopKeymap, mismatch.BootKeymap = "de", "us"
+	mismatch.DesktopKeymap, mismatch.BootKeymap = "dvorak", "us"
 
 	tests := []struct {
 		name string
@@ -149,9 +159,11 @@ func TestPassphraseChangeRefusals(t *testing.T) {
 
 func TestPassphraseChangeKeymapWarnings(t *testing.T) {
 	mismatch := goodFacts()
-	mismatch.DesktopKeymap, mismatch.BootKeymap = "de", "us"
+	mismatch.DesktopKeymap, mismatch.BootKeymap = "dvorak", "us"
+	latin := goodFacts()
+	latin.DesktopKeymap, latin.BootKeymap = "de", "us"
 	unknown := goodFacts()
-	unknown.BootKeymap = ""
+	unknown.BootKeymap, unknown.BootKeymapSource = "", ""
 
 	for _, tc := range []struct {
 		name string
@@ -160,8 +172,10 @@ func TestPassphraseChangeKeymapWarnings(t *testing.T) {
 		warn string
 	}{
 		{"generated confirmed", PassphraseChange{Generate: true, KeymapConfirmed: true}, mismatch, "differs"},
+		{"generated latin families differ", PassphraseChange{Generate: true}, latin, "same on both"},
 		{"typed mismatch", PassphraseChange{}, mismatch, "differs"},
-		{"generated unknown", PassphraseChange{Generate: true}, unknown, "could not compare"},
+		{"typed latin mismatch", PassphraseChange{}, latin, "type the new passphrase as you would at boot"},
+		{"generated unknown confirmed", PassphraseChange{Generate: true, KeymapConfirmed: true}, unknown, "could not compare"},
 		{"typed unknown", PassphraseChange{}, unknown, "could not compare"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -174,10 +188,88 @@ func TestPassphraseChangeKeymapWarnings(t *testing.T) {
 			}
 		})
 	}
-	// Case differences are not a mismatch.
-	same := goodFacts()
-	same.DesktopKeymap, same.BootKeymap = "DE", "de"
-	if _, err := Build(PassphraseChange{Generate: true}, mkVol(pw(0)), same); err != nil {
+	// Case and vconsole/X11 spelling differences are not a mismatch.
+	for _, pair := range [][2]string{{"DE", "de"}, {"de", "de-latin1-nodeadkeys"}, {"gb", "uk"}, {"ch", "de_CH-latin1"}, {"fr", "fr-latin9"}} {
+		same := goodFacts()
+		same.DesktopKeymap, same.BootKeymap = pair[0], pair[1]
+		p, err := Build(PassphraseChange{}, mkVol(pw(0)), same)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasWarn(p, "differs") {
+			t.Errorf("%v: %q", pair, p.Warns)
+		}
+	}
+}
+
+// TestKeymapInitramfs: without a keymap on the kernel command line, each
+// bootable deployment's initramfs decides (I5).
+func TestKeymapInitramfs(t *testing.T) {
+	dep := func(id string, keymap string, known bool) probe.Deployment {
+		return probe.Deployment{ID: id, Booted: id == "booted", Staged: id == "staged", Rollback: id == "rollback",
+			Pinned: id == "pinned", SystemdVersion: 262, TPM2Support: probe.Yes, Keymap: keymap, KeymapKnown: known}
+	}
+	facts := func(desktop, variant string, deps ...probe.Deployment) probe.Facts {
+		f := goodFacts()
+		f.DesktopKeymap, f.DesktopVariant = desktop, variant
+		// /etc/vconsole.conf of the running system does not count.
+		f.BootKeymap, f.BootKeymapSource = desktop, probe.KeymapFromVconsole
+		f.Deployments = deps
+		return f
+	}
+	gen := PassphraseChange{Generate: true}
+	for _, tc := range []struct {
+		name   string
+		f      probe.Facts
+		refuse string // "" = planned
+		warn   string
+	}{
+		{"all us", facts("us", "", dep("booted", "us", true), dep("rollback", "", true)), "", ""},
+		{"missing vconsole.conf means us", facts("us", "", dep("booted", "", true)), "", ""},
+		{"de initramfs, us desktop: latin families", facts("us", "", dep("booted", "de-nodeadkeys", true)), "", "same on both"},
+		{"stale initramfs: dvorak desktop, us initramfs", facts("us", "dvorak", dep("booted", "", true)), "differs", ""},
+		{"rollback dvorak", facts("us", "", dep("booted", "us", true), dep("rollback", "dvorak", true)), "rollback", ""},
+		{"pinned unknown", facts("us", "", dep("booted", "us", true), dep("pinned", "", false)), "pinned", ""},
+		{"staged unknown", facts("de", "", dep("booted", "de", true), dep("staged", "", false)), "staged", ""},
+		{"unbootable unknown ignored", facts("us", "", dep("booted", "us", true), dep("other", "", false)), "", ""},
+		{"no deployments", facts("us", ""), "keymap", ""},
+		{"desktop unknown", facts("", "", dep("booted", "us", true)), "desktop keyboard layout", ""},
+		{"desktop has a non-latin second layout", facts("de,ru", "", dep("booted", "us", true)), "differs", ""},
+		{"desktop latin list with safe variants", facts("de,fr", "nodeadkeys,oss", dep("booted", "us", true)), "", "same on both"},
+		{"bepo is not azerty", facts("fr", "bepo", dep("booted", "fr", true)), "differs", ""},
+		{"bepo vs us", facts("fr", "bepo", dep("booted", "us", true)), "differs", ""},
+		{"same exotic layout on both", facts("dvorak", "", dep("booted", "dvorak", true)), "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := Build(gen, mkVol(pw(0)), tc.f)
+			if tc.refuse != "" {
+				r := refusal(t, err)
+				if r.Invariant != "I5" || !strings.Contains(r.Reason, tc.refuse) || r.Hint == "" {
+					t.Fatalf("got %+v", r)
+				}
+				// Confirmed: planned, with a warning.
+				p, err := Build(PassphraseChange{Generate: true, KeymapConfirmed: true}, mkVol(pw(0)), tc.f)
+				if err != nil || len(p.Warns) < 2 {
+					t.Fatalf("confirmed: %v %q", err, p.Warns)
+				}
+				// Typed passphrases are never refused for the keymap.
+				if p, err = Build(PassphraseChange{}, mkVol(pw(0)), tc.f); err != nil || !(hasWarn(p, "differs") || hasWarn(p, "could not compare")) {
+					t.Fatalf("typed: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.warn != "" && !hasWarn(p, tc.warn) {
+				t.Errorf("warns %q", p.Warns)
+			}
+		})
+	}
+	// The kernel command line overrides every initramfs.
+	f := facts("de", "", dep("booted", "", false), dep("rollback", "dvorak", true))
+	f.BootKeymap, f.BootKeymapSource = "de-latin1", probe.KeymapFromCmdline
+	if _, err := Build(gen, mkVol(pw(0)), f); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -413,6 +505,8 @@ func TestTPMRefusals(t *testing.T) {
 		sub  string
 	}{
 		{"no TPM", TPMEnroll{}, base, mod(func(f *probe.Facts) { f.TPMPresent = probe.No }), "precondition", "TPM2"},
+		{"systemd 252", TPMEnroll{}, base, mod(func(f *probe.Facts) { f.SystemdVersion = 252 }), "precondition", "253"},
+		{"systemd unknown", TPMEnroll{}, base, mod(func(f *probe.Facts) { f.SystemdVersion = 0 }), "precondition", "systemd version"},
 		{"TPM unknown", TPMEnroll{}, base, mod(func(f *probe.Facts) { f.TPMPresent = probe.Unknown }), "precondition", "TPM2"},
 		{"no human", TPMEnroll{}, mkVol(tpm(0), fido(1)), goodFacts(), "I4", "passphrase"},
 		{"no free slot", TPMEnroll{}, mkVol(full...), goodFacts(), "precondition", "free keyslot"},
@@ -469,6 +563,7 @@ func TestTPMAllowedWithWarnings(t *testing.T) {
 		{"expert pcr 8", TPMEnroll{Expert: true, PCRs: []int{8}}, goodFacts(), ""},
 		{"no pcr7 with sb off", TPMEnroll{PCRs: []int{0, 14}}, mod(func(f *probe.Facts) { f.SecureBoot = probe.No }), ""},
 		{"explicit yes old systemd", TPMEnroll{PinMode: "yes"}, mod(func(f *probe.Facts) { f.Deployments[0].SystemdVersion = 257 }), "older than 262"},
+		{"running 261 uses pbkdf2", TPMEnroll{}, mod(func(f *probe.Facts) { f.SystemdVersion = 261 }), "PBKDF2"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -517,6 +612,71 @@ func TestTPMPinMode(t *testing.T) {
 				t.Error("--tpm2-argon2id-memory must not be used yet")
 			}
 		})
+	}
+}
+
+// TestTPMRunningSystemdVersions: the running systemd-cryptenroll decides
+// which arguments exist and what --tpm2-with-pin=yes means.
+func TestTPMRunningSystemdVersions(t *testing.T) {
+	for _, tc := range []struct {
+		sd      int
+		req     string
+		argv    string
+		format  luks.PinFormat
+		warn    string
+		errText string
+	}{
+		{253, "", "--tpm2-device=auto --tpm2-pcrs=0+7+14 --tpm2-public-key= --tpm2-with-pin=yes", luks.PinPBKDF2, "PBKDF2", ""},
+		{253, "yes", "--tpm2-device=auto --tpm2-pcrs=0+7+14 --tpm2-public-key= --tpm2-with-pin=yes", luks.PinPBKDF2, "PBKDF2", ""},
+		{253, "direct", "", "", "", "direct"},
+		{255, "", "--tpm2-device=auto --tpm2-pcrs=0+7+14 --tpm2-pcrlock= --tpm2-public-key= --tpm2-with-pin=yes", luks.PinPBKDF2, "PBKDF2", ""},
+		{261, "", "--tpm2-device=auto --tpm2-pcrs=0+7+14 --tpm2-pcrlock= --tpm2-public-key= --tpm2-with-pin=yes", luks.PinPBKDF2, "PBKDF2", ""},
+		{261, "direct", "", "", "", "direct"},
+		{262, "", "--tpm2-device=auto --tpm2-pcrs=0+7+14 --tpm2-pcrlock= --tpm2-public-key= --tpm2-with-pin=yes", luks.PinArgon2id, "", ""},
+		{262, "direct", "--tpm2-device=auto --tpm2-pcrs=0+7+14 --tpm2-pcrlock= --tpm2-public-key= --tpm2-with-pin=direct", luks.PinPBKDF2, "", ""},
+	} {
+		t.Run(strconv.Itoa(tc.sd)+"/"+tc.req, func(t *testing.T) {
+			f := goodFacts()
+			f.SystemdVersion = tc.sd
+			p, err := Build(TPMEnroll{PinMode: tc.req}, mkVol(pw(0)), f)
+			if tc.errText != "" {
+				if err == nil || IsRefusal(err) || !strings.Contains(err.Error(), tc.errText) {
+					t.Fatalf("want plain error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := argv(&p.Steps[0]), ce262+" "+tc.argv+" "+testDev; got != want {
+				t.Errorf("argv\n got %s\nwant %s", got, want)
+			}
+			if tc.warn != "" && !hasWarn(p, tc.warn) {
+				t.Errorf("warns %q", p.Warns)
+			}
+			var tok *luks.Token
+			for i := range p.After.Tokens {
+				if p.After.Tokens[i].ID >= PlaceholderBase {
+					tok = &p.After.Tokens[i]
+				}
+			}
+			if tok == nil || tok.TPM2.PinFormat != tc.format {
+				t.Errorf("after token %+v", tok)
+			}
+		})
+	}
+}
+
+func TestEnrollProvesWording(t *testing.T) {
+	for _, req := range []Request{RecoveryAdd{}, TPMEnroll{}} {
+		p, err := Build(req, mkVol(pw(0)), goodFacts())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(p.Proves, func(s string) bool { return strings.Contains(s, "was accepted") && strings.Contains(s, "keyring") }) ||
+			slices.ContainsFunc(p.Proves, func(s string) bool { return strings.Contains(s, "you typed") || strings.Contains(s, "you know") }) {
+			t.Errorf("%T proves %q", req, p.Proves)
+		}
 	}
 }
 

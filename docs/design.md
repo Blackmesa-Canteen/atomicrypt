@@ -80,11 +80,15 @@ no header backup, overrides the floor.
 **I5 — Boot-reality checks.** A secret proven at the desktop is only useful if
 it can be typed at boot, and a TPM policy proven at runtime is only useful if
 it unseals at next boot:
-- *Keymap*: compare the desktop layout with the boot keymap (`vconsole.conf`,
-  `vconsole.keymap=` / `rd.vconsole.keymap=` on the kernel cmdline, keymap
-  inside the initramfs). Mismatch → warn and, for generated secrets, refuse
-  unless the user confirms they tested typing at the boot prompt. Non-ASCII in
-  a typed passphrase → warn.
+- *Keymap*: the boot keymap is determined per bootable deployment: kernel
+  cmdline `rd.vconsole.keymap=` / `vconsole.keymap=`, else the initramfs's
+  `etc/vconsole.conf`, else `us` (no vconsole.conf in the initramfs means the
+  kernel default). The host's `/etc/vconsole.conf` is NOT what the initramfs
+  uses on Fedora Atomic. Typed passphrase + mismatch → warn. Generated
+  passphrase → refuse when a boot keymap is unknown or outside the
+  QWERTY/QWERTZ/AZERTY families the alphabet is stable across, unless the user
+  confirms they tested typing at the boot prompt. Non-ASCII in a typed
+  passphrase → warn.
 - *PCRs*: allowlist {0, 1, 2, 3, 5, 7, 14}. PCRs that change per deployment or
   per boot on Fedora (4, 8, 9, 11, 12, 13, 15, …) are refused unless
   `--expert`. PCR 7 is refused while Secure Boot is off.
@@ -186,13 +190,24 @@ fell back to passphrase although TPM2 is enrolled (PCR drift).
    proven in step 3, so the user is not asked for "any remaining passphrase").
 5. Post-check against expected state.
 
-**Generated passphrase** (*format pending maintainer confirmation*): lowercase,
-from the layout-stable alphabet `bcdefghjknprstuvx` (17 letters: excludes
-look-alikes and every key that moves between QWERTY, QWERTZ and AZERTY — a q w
-y z m — and digits, which need Shift on AZERTY), 7 groups of 4:
-`kfth-rxvb-pdne-sgcu-jtkx-bhvr-nfpd` ≈ 114 bits. Lowercase avoids Shift and
-Caps Lock at the boot prompt. Non-QWERTY-family layouts (Dvorak, Colemak) are
-handled by the keymap check (I5), not the alphabet.
+**Generated passphrase**, two formats (maintainer decision 2026-12-13); both
+use only the layout-stable letters below:
+- `--generate` (default, *words*): 9 words drawn uniformly from the 408 words
+  of the EFF Large Wordlist that consist only of those letters, separated by
+  single spaces (space is layout-stable and part of the secret), e.g.
+  `shrug fence street keg truce subdued rupture seventh greeter` ≈ 78 bits —
+  ample behind LUKS2 Argon2id; easier to transcribe and type than letters.
+  Not BIP39: its list uses layout-unstable letters, and wallet-shaped phrases
+  attract seed-phrase-scanning malware.
+- `--generate=letters`: 28
+lowercase letters from the layout-stable alphabet `bcdefghjknprstuvx` (17
+letters: excludes look-alikes and every key that moves between QWERTY, QWERTZ
+and AZERTY — a q w y z m — and digits, which need Shift on AZERTY) ≈ 114 bits.
+It is *displayed* in 7 groups of 4 separated by spaces
+(`kfth rxvb pdne sgcu jtkx bhvr nfpd`) but the secret is the letters only: no
+separator is typed, because '-' moves between layouts (review finding). Lowercase
+avoids Shift and Caps Lock at the boot prompt. Non-QWERTY-family layouts
+(Dvorak, Colemak) are handled by the keymap check (I5), not the alphabet.
 
 ### 5.3 `recovery add` (v0.1)
 1. Prove a human method (typed).
@@ -331,7 +346,7 @@ the intent record kept.
 |---|---|---|
 | read | `cryptsetup luksDump --dump-json-metadata DEV` | — |
 | prove human | `cryptsetup open --test-passphrase --disable-external-tokens --tries=1 --key-slot N DEV` | TTY |
-| add typed passphrase | `cryptsetup luksAddKey --disable-external-tokens --key-slot OLD --new-key-slot NEW --verify-passphrase DEV` | TTY: old, new ×2 |
+| add typed passphrase | `cryptsetup luksAddKey --disable-external-tokens --key-slot OLD --new-key-slot NEW DEV` | TTY: old, new ×2 (interactive mode verifies the new one by default; `--verify-passphrase` would also ask for the old one twice) |
 | add generated passphrase / keyfile | `cryptsetup luksAddKey --disable-external-tokens --key-slot OLD --new-key-slot NEW DEV /dev/fd/3` | TTY: old; fd 3: secret bytes, **no trailing newline** (positional new key — `--key-file` would mean the *existing* key) |
 | kill slot | `cryptsetup luksKillSlot -q DEV N` | — (only after I4 holds) |
 | TPM enroll | `systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=P --tpm2-pcrlock= --tpm2-public-key= --tpm2-with-pin=yes\|direct [--tpm2-argon2id-memory=M] DEV` | TTY: passphrase, PIN ×2 |

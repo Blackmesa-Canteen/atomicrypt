@@ -18,6 +18,12 @@ import (
 // IntentVersion is the schema version of Intent records written by Run.
 const IntentVersion = 1
 
+// ErrPendingIntent is returned (outcome Failed, nothing run) when the journal
+// already holds an intent record: an earlier run did not finish, and its
+// record must be reviewed (atomicrypt resume) before anything else changes
+// the header. Run never overwrites or clears such a record.
+var ErrPendingIntent = errors.New("execute: an unfinished operation's intent record exists")
+
 func (o Outcome) String() string {
 	switch o {
 	case Done:
@@ -52,6 +58,7 @@ type run struct {
 	done     []int        // completed mutating steps whose rollback is pending
 	pnr      string       // ID of the point-of-no-return step once it took effect
 	changed  bool         // a mutation of ours may have taken effect
+	journal  bool         // this run wrote (or tried to write) the intent record
 	secret   []byte
 }
 
@@ -61,7 +68,6 @@ type stepStatus int
 const (
 	stepOK        stepStatus = iota
 	stepUnchanged            // failed, header unchanged: safe to roll back
-	stepApplied              // failed, but its expected effect is observed
 	stepUnknown              // header is in an unexpected state: stop, touch nothing
 )
 
@@ -79,6 +85,15 @@ func (e *Executor) Run(ctx context.Context, p *plan.Plan) Result {
 		return Result{Outcome: Failed, Err: fmt.Errorf("execute: plan fails the safety check: %w", err)}
 	}
 	r.started = r.now()
+
+	// Never start over an unfinished run's record, and never clear it.
+	switch in, err := e.Journal.Read(); {
+	case err != nil:
+		return r.result(Failed, fmt.Errorf("reading the intent record: %w", err))
+	case in != nil:
+		return r.result(Failed, fmt.Errorf("%w (operation %s on %s, UUID %s, at step %q); review it with atomicrypt resume",
+			ErrPendingIntent, in.Op, in.Device, in.UUID, in.StepID))
+	}
 
 	cur, err := r.read()
 	if err != nil {
@@ -115,21 +130,14 @@ func (e *Executor) Run(ctx context.Context, p *plan.Plan) Result {
 			}
 		case stepUnchanged:
 			return r.fail(i, aborted, err)
-		case stepApplied:
-			if st.PointOfNoReturn {
-				r.pnr = st.ID
-				return r.interrupted(i+1, err)
-			}
-			if st.Rollback != nil {
-				r.done = append(r.done, i)
-			}
-			return r.fail(i+1, aborted, err)
 		default:
 			return r.interruptedOrFailed(i, err)
 		}
 	}
-	if err := e.Journal.Clear(); err != nil {
-		e.UI.Warn("the change is complete, but the intent record could not be removed: " + err.Error())
+	if r.journal {
+		if err := e.Journal.Clear(); err != nil {
+			e.UI.Warn("the change is complete, but the intent record could not be removed: " + err.Error())
+		}
 	}
 	return r.result(Done, nil)
 }
@@ -188,7 +196,7 @@ func (r *run) step(ctx context.Context, idx int, st *plan.Step) (stepStatus, boo
 		return stepUnchanged, false, err
 	}
 	if mutating(st.Action) {
-		if err := r.e.Journal.Write(r.intent(idx, st.ID)); err != nil {
+		if err := r.writeIntent(r.intent(idx, st.ID)); err != nil {
 			return stepUnchanged, false, fmt.Errorf("writing the intent record: %w", err)
 		}
 		r.changed = true
@@ -220,11 +228,12 @@ func (r *run) step(ctx context.Context, idx int, st *plan.Step) (stepStatus, boo
 			r.e.UI.Warn(fmt.Sprintf("that did not work (attempt %d of %d); try again", a, attempts))
 			continue
 		}
-		if c, err := diff(pre, post); err == nil && match(c, st.Expect, r.resolved) == nil {
-			r.record(st, c, post)
-			return stepApplied, ctx.Err() != nil, fmt.Errorf("step %q reported failure but took effect: %w", st.ID, cause)
-		}
-		return stepUnknown, false, fmt.Errorf("step %q failed and left the header in an unexpected state: %w", st.ID, cause)
+		// The command failed but the header changed. Even a change that looks
+		// exactly like the planned one may be another tool's slot that landed
+		// on our planned ID: rolling it back could destroy that slot. Stop,
+		// keep the intent record and let the user review the state.
+		return stepUnknown, false, fmt.Errorf("step %q failed but the header changed (%s -> %s); the state is unknown: %w",
+			st.ID, describe(pre), describe(post), cause)
 	}
 
 	post, err := r.read()
@@ -267,8 +276,15 @@ func (r *run) command(st *plan.Step) (runner.Cmd, error) {
 	return cmd, nil
 }
 
+// writeIntent writes the intent record and remembers that this run owns it.
+func (r *run) writeIntent(in Intent) error {
+	r.journal = true // even a failed write may have left the record behind
+	return r.e.Journal.Write(in)
+}
+
 // fail handles a failure that left the header in a known state. Steps from
-// index next on have not taken effect.
+// index next on have not taken effect. It clears the intent record only if
+// this run wrote it.
 func (r *run) fail(next int, aborted bool, cause error) Result {
 	if r.pnr != "" {
 		return r.interrupted(next, cause)
@@ -280,8 +296,10 @@ func (r *run) fail(next int, aborted bool, cause error) Result {
 		}
 		r.done = r.done[:len(r.done)-1]
 	}
-	if err := r.e.Journal.Clear(); err != nil {
-		r.e.UI.Warn("the volume is back to its previous state, but the intent record could not be removed: " + err.Error())
+	if r.journal {
+		if err := r.e.Journal.Clear(); err != nil {
+			r.e.UI.Warn("the volume is back to its previous state, but the intent record could not be removed: " + err.Error())
+		}
 	}
 	if aborted {
 		return r.result(Aborted, cause)
@@ -302,7 +320,7 @@ func (r *run) rollback(i int) error {
 	if err != nil {
 		return err
 	}
-	if err := r.e.Journal.Write(r.intent(i+1, rb.ID)); err != nil {
+	if err := r.writeIntent(r.intent(i+1, rb.ID)); err != nil {
 		return fmt.Errorf("writing the intent record: %w", err)
 	}
 	r.e.UI.Info("rolling back: " + rb.Description)
@@ -351,7 +369,7 @@ func (r *run) interrupted(next int, cause error) Result {
 		id = r.p.Steps[next].ID
 	}
 	in := r.intent(next, id)
-	if err := r.e.Journal.Write(in); err != nil {
+	if err := r.writeIntent(in); err != nil {
 		cause = errors.Join(cause, fmt.Errorf("updating the intent record: %w", err))
 	}
 	return r.result(Interrupted, cause)
@@ -389,18 +407,27 @@ func (r *run) intent(idx int, stepID string) Intent {
 		return in
 	}
 	var revert []string
-	if idx < len(r.p.Steps) && r.p.Steps[idx].Rollback != nil && r.p.Steps[idx].ID == stepID {
+	var cur *plan.Step
+	if idx < len(r.p.Steps) && r.p.Steps[idx].ID == stepID {
+		cur = &r.p.Steps[idx]
+	}
+	if cur != nil && cur.Rollback != nil {
 		// The step about to run may complete before a crash.
-		revert = append(revert, "if step "+stepID+" completed: "+r.render(r.p.Steps[idx].Rollback.Cmd))
+		revert = append(revert, "if step "+stepID+" completed: "+r.render(cur.Rollback.Cmd))
 	}
 	for j := len(r.done) - 1; j >= 0; j-- {
 		if rb := r.p.Steps[r.done[j]].Rollback; rb != nil {
 			revert = append(revert, r.render(rb.Cmd))
 		}
 	}
-	if len(revert) == 0 {
+	switch {
+	case len(revert) == 0:
 		in.RevertCmd = "nothing to revert"
-	} else {
+	case cur != nil && cur.PointOfNoReturn:
+		// If the point of no return took effect, the earlier rollbacks would
+		// remove the only proven replacement.
+		in.RevertCmd = "only if step " + stepID + " did NOT complete (else not possible): " + strings.Join(revert, " && ")
+	default:
 		in.RevertCmd = strings.Join(revert, " && ")
 	}
 	return in

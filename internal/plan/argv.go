@@ -96,9 +96,12 @@ func PCRString(pcrs []int) string {
 
 // Argv builders, one per row of design §7.5. Golden-tested.
 
+// argsAddTyped: no --verify-passphrase. Interactively (no -q) cryptsetup
+// already asks for the new passphrase twice; with the flag it would also ask
+// for the current one twice.
 func argsAddTyped(dev string, old, nw luks.SlotID) []string {
 	return []string{"luksAddKey", "--disable-external-tokens",
-		"--key-slot", slotArg(old), "--new-key-slot", slotArg(nw), "--verify-passphrase", dev}
+		"--key-slot", slotArg(old), "--new-key-slot", slotArg(nw), dev}
 }
 
 func argsAddGenerated(dev string, old, nw luks.SlotID) []string {
@@ -114,9 +117,15 @@ func argsKillSlot(dev, slot string) []string {
 	return []string{"luksKillSlot", "-q", dev, slot}
 }
 
-func argsEnrollTPM2(dev string, pcrs []int, pinMode string) []string {
-	return []string{"--tpm2-device=auto", "--tpm2-pcrs=" + PCRString(pcrs),
-		"--tpm2-pcrlock=", "--tpm2-public-key=", "--tpm2-with-pin=" + pinMode, dev}
+// argsEnrollTPM2: "--tpm2-pcrlock=" (empty) disables automatic use of a
+// pcrlock policy; the option exists only since systemd 255, and older
+// versions have no pcrlock to pick up.
+func argsEnrollTPM2(dev string, pcrs []int, pinMode string, systemd int) []string {
+	args := []string{"--tpm2-device=auto", "--tpm2-pcrs=" + PCRString(pcrs)}
+	if systemd >= minSystemdPCRLock {
+		args = append(args, "--tpm2-pcrlock=")
+	}
+	return append(args, "--tpm2-public-key=", "--tpm2-with-pin="+pinMode, dev)
 }
 
 func argsVerifyTPM2(dev, token string) []string {

@@ -44,7 +44,7 @@ func TestEnvIsolation(t *testing.T) {
 		t.Fatal(err, r.ExitCode)
 	}
 	got := strings.Fields(string(r.Stdout))
-	want := map[string]bool{"PATH=/usr/sbin:/usr/bin": true, "LC_ALL=C": true, "TERM=xterm-test": true}
+	want := map[string]bool{"PATH=/usr/sbin:/usr/bin": true, "LC_ALL=C.UTF-8": true, "TERM=xterm-test": true}
 	if len(got) != len(want) {
 		t.Fatalf("env = %v", got)
 	}

@@ -142,19 +142,12 @@ func buildPassphrase(r PassphraseChange, v *luks.Volume, f probe.Facts) (*Plan, 
 	p := newPlan("passphrase-change", v)
 	dev := v.Device
 
-	// I5: keymap at boot vs. desktop.
-	dk, bk := strings.TrimSpace(f.DesktopKeymap), strings.TrimSpace(f.BootKeymap)
-	switch {
-	case dk == "" || bk == "":
-		p.Warns = append(p.Warns, "could not compare the desktop keyboard layout with the boot keymap; make sure you can type the new passphrase at the boot prompt")
-	case !strings.EqualFold(dk, bk):
-		if r.Generate && !r.KeymapConfirmed {
-			return nil, refuse("I5",
-				fmt.Sprintf("the boot keymap (%s) differs from the desktop layout (%s); a generated passphrase might not be typeable at boot", bk, dk),
-				"test typing at the boot prompt, then confirm the keymap check, or fix the boot keymap (localectl set-keymap)")
-		}
-		p.Warns = append(p.Warns, fmt.Sprintf("the boot keymap (%s) differs from the desktop layout (%s); type the new passphrase as you would at boot", bk, dk))
+	// I5: keymap of every bootable initramfs vs. the desktop layout.
+	kw, ref := checkKeymap(f, r.Generate, r.KeymapConfirmed)
+	if ref != nil {
+		return nil, ref
 	}
+	p.Warns = append(p.Warns, kw...)
 	if sl, _ := v.Slot(old); sl.FileBacked {
 		p.Warns = append(p.Warns, fmt.Sprintf("slot %d is also stored in a key file referenced by /etc/crypttab; that file will stop working after the change", old))
 	}
@@ -189,15 +182,19 @@ func buildPassphrase(r PassphraseChange, v *luks.Volume, f probe.Facts) (*Plan, 
 		add.UsesSecret = true
 	} else {
 		add.Description = fmt.Sprintf("add a new passphrase to slot %d, authorized by the current passphrase (slot %d)", nw, old)
-		add.Prompt = fmt.Sprintf("your CURRENT disk passphrase (slot %d), then the NEW passphrase twice (not the TPM PIN)", old)
+		add.Prompt = fmt.Sprintf("your CURRENT disk passphrase (slot %d) once, then the NEW passphrase twice (not the TPM PIN)", old)
 		add.Cmd = tty(cs(argsAddTyped(dev, old, nw)...))
+	}
+	verifyPrompt := "your NEW disk passphrase, typed by hand exactly as at boot"
+	if r.Generate {
+		verifyPrompt = "the NEW generated passphrase, typed exactly as shown (words: single spaces between words; letters: letters only, no spaces)"
 	}
 	steps = append(steps, add,
 		Step{
 			ID:            "verify",
 			Action:        ActVerifySlot,
 			Description:   fmt.Sprintf("verify the new passphrase by typing it (slot %d)", nw),
-			Prompt:        "your NEW disk passphrase, typed by hand exactly as at boot",
+			Prompt:        verifyPrompt,
 			Cmd:           tty(cs(argsVerifySlot(dev, slotArg(nw))...)),
 			Attempts:      3,
 			ProvesHuman:   true,
@@ -250,6 +247,10 @@ func pickPasswordSlot(want *luks.SlotID, v *luks.Volume) (luks.SlotID, error) {
 }
 
 // ---------------------------------------------------------------- recovery
+
+// provesEnrollAuth is what a systemd-cryptenroll enrollment proves: it may
+// reuse a passphrase cached in the kernel keyring instead of asking.
+const provesEnrollAuth = "an existing passphrase or recovery key was accepted (systemd-cryptenroll may reuse one cached in the kernel keyring)"
 
 func buildRecovery(r RecoveryAdd, v *luks.Volume) (*Plan, error) {
 	if len(humanSlots(v)) == 0 {
@@ -320,7 +321,7 @@ func buildRecovery(r RecoveryAdd, v *luks.Volume) (*Plan, error) {
 		})
 	}
 	p.Proves = []string{
-		"you know a current passphrase or recovery key",
+		provesEnrollAuth,
 		"the new recovery key was recorded correctly and unlocks its slot when typed",
 	}
 	return p, nil
@@ -343,6 +344,12 @@ func buildTPM(r TPMEnroll, v *luks.Volume, f probe.Facts) (*Plan, *luks.TPM2, er
 	}
 	if f.TPMPresent != probe.Yes {
 		return nil, nil, refuse("precondition", "no usable TPM2 device was detected", "systemd-analyze has-tpm2")
+	}
+	switch {
+	case f.SystemdVersion == 0:
+		return nil, nil, refuse("precondition", "could not determine the systemd version; TPM2+PIN enrollment needs systemd 253 or newer", "systemctl --version")
+	case f.SystemdVersion < minSystemdTPM:
+		return nil, nil, refuse("precondition", fmt.Sprintf("systemd %d is too old for TPM2+PIN enrollment; it needs systemd 253 or newer", f.SystemdVersion), "")
 	}
 	if len(humanSlots(v)) == 0 {
 		return nil, nil, refuse("I4", "no passphrase or recovery-key slot exists to authorize the enrollment and as a fallback", "")
@@ -428,7 +435,10 @@ func buildTPM(r TPMEnroll, v *luks.Volume, f probe.Facts) (*Plan, *luks.TPM2, er
 		}
 	}
 
-	pinMode, warn := choosePinMode(r.PinMode, f.Deployments)
+	pinMode, warn, err := choosePinMode(r.PinMode, f.SystemdVersion, f.Deployments)
+	if err != nil {
+		return nil, nil, err
+	}
 	if warn != "" {
 		p.Warns = append(p.Warns, warn)
 	}
@@ -440,7 +450,7 @@ func buildTPM(r TPMEnroll, v *luks.Volume, f probe.Facts) (*Plan, *luks.TPM2, er
 			Action:      ActEnrollTPM2,
 			Description: fmt.Sprintf("enroll TPM2+PIN bound to PCRs %s (PIN mode %s)", PCRString(pcrs), pinMode),
 			Prompt:      "your CURRENT disk passphrase or recovery key (not the TPM PIN), then the NEW TPM PIN twice",
-			Cmd:         tty(ce(argsEnrollTPM2(dev, pcrs, pinMode)...)),
+			Cmd:         tty(ce(argsEnrollTPM2(dev, pcrs, pinMode, f.SystemdVersion)...)),
 			Attempts:    1,
 			Expect:      Expect{Added: []luks.SlotKind{luks.KindTPM2}},
 			ProvesHuman: true,
@@ -478,7 +488,7 @@ func buildTPM(r TPMEnroll, v *luks.Volume, f probe.Facts) (*Plan, *luks.TPM2, er
 		})
 	}
 	p.Proves = []string{
-		"you know a current passphrase or recovery key",
+		provesEnrollAuth,
 		"the new TPM2 slot unlocks with the new PIN in the current boot state",
 	}
 	p.NotProv = []string{
@@ -537,9 +547,25 @@ func choosePCRs(r TPMEnroll, oldTPM []luks.Slot, f probe.Facts) ([]int, error) {
 	return pcrs, nil
 }
 
-// choosePinMode picks --tpm2-with-pin. Argon2id ("yes") tokens are unlockable
-// only by systemd >= 262, so every deployment the user may boot must have it.
-func choosePinMode(req string, deps []probe.Deployment) (mode, warn string) {
+// Minimum systemd versions of the RUNNING systemd-cryptenroll.
+const (
+	minSystemdTPM     = 253 // salted (PBKDF2) PINs
+	minSystemdPCRLock = 255 // --tpm2-pcrlock=
+	minSystemdDirect  = 262 // --tpm2-with-pin=direct; "yes" means Argon2id
+)
+
+// choosePinMode picks --tpm2-with-pin. The running systemd-cryptenroll
+// decides what the value means: below 262 only "yes" exists and enrolls a
+// PBKDF2 PIN. From 262 on "yes" means Argon2id, unlockable only by systemd
+// >= 262, so every deployment the user may boot must have it; else "direct"
+// (PBKDF2).
+func choosePinMode(req string, running int, deps []probe.Deployment) (mode, warn string, err error) {
+	if running < minSystemdDirect {
+		if req == "direct" {
+			return "", "", fmt.Errorf("plan: PIN mode \"direct\" needs systemd %d or newer (running %d)", minSystemdDirect, running)
+		}
+		return "yes", fmt.Sprintf("systemd %d enrolls the PIN with PBKDF2; Argon2id PINs need systemd %d", running, minSystemdDirect), nil
+	}
 	allNew, seen := true, false
 	for _, d := range deps {
 		if d.Booted || d.Staged || d.Rollback || d.Pinned {
@@ -553,14 +579,14 @@ func choosePinMode(req string, deps []probe.Deployment) (mode, warn string) {
 	switch req {
 	case "yes":
 		if !ok {
-			return "yes", "a bootable deployment may have systemd older than 262; it cannot use an Argon2id PIN and will ask for the passphrase instead"
+			return "yes", "a bootable deployment may have systemd older than 262; it cannot use an Argon2id PIN and will ask for the passphrase instead", nil
 		}
-		return "yes", ""
+		return "yes", "", nil
 	case "direct":
-		return "direct", ""
+		return "direct", "", nil
 	}
 	if ok {
-		return "yes", ""
+		return "yes", "", nil
 	}
-	return "direct", ""
+	return "direct", "", nil
 }

@@ -29,7 +29,7 @@ func (j FileJournal) path() string {
 func (j FileJournal) Write(in Intent) (err error) {
 	path := j.path()
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := mkdirAllSync(dir); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(in, "", "  ")
@@ -91,6 +91,30 @@ func (j FileJournal) Clear() error {
 		return err
 	}
 	return syncDir(filepath.Dir(j.path()))
+}
+
+// mkdirAllSync creates dir (0700) and any missing parents, fsyncing the
+// parent of every directory it creates so the new entries survive a crash.
+func mkdirAllSync(dir string) error {
+	dir = filepath.Clean(dir)
+	if fi, err := os.Stat(dir); err == nil {
+		if !fi.IsDir() {
+			return fmt.Errorf("%s is not a directory", dir)
+		}
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	parent := filepath.Dir(dir)
+	if parent != dir {
+		if err := mkdirAllSync(parent); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return syncDir(parent)
 }
 
 func syncDir(dir string) error {

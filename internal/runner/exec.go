@@ -28,7 +28,7 @@ var (
 
 // minimalEnv is the complete child environment (design I11).
 func minimalEnv() []string {
-	env := []string{"PATH=/usr/sbin:/usr/bin", "LC_ALL=C"}
+	env := []string{"PATH=/usr/sbin:/usr/bin", "LC_ALL=C.UTF-8"}
 	if t, ok := os.LookupEnv("TERM"); ok && t != "" {
 		env = append(env, "TERM="+t)
 	}

@@ -42,7 +42,12 @@ type Deployment struct {
 
 	SystemdVersion int      // systemd in that deployment's initramfs; 0 = unknown
 	TPM2Support    Tristate // tpm2 token plugin + tss2 libs present in initramfs
-	Keymap         string   // keymap configured in that initramfs ("" = unknown)
+	Keymap         string   // KEYMAP= in that initramfs' etc/vconsole.conf ("" = none or unknown, see KeymapKnown)
+	// KeymapKnown: the initramfs was inspected, so Keymap is authoritative.
+	// Keymap "" with KeymapKnown means the initramfs has no vconsole.conf or
+	// no KEYMAP= in it: the console uses the kernel's default map ("us").
+	// A non-empty Keymap is known even if KeymapKnown is false.
+	KeymapKnown bool
 }
 
 // LUKSDevice is a block device carrying a LUKS header.
@@ -70,12 +75,24 @@ type Facts struct {
 	Platform string // "fedora-atomic", "fedora", "generic"
 	UBlue    bool   // Universal Blue image (Aurora, Bluefin, Bazzite)
 
-	DesktopKeymap string // X11/Wayland layout as reported by localectl ("" = unknown)
-	BootKeymap    string // vconsole keymap used at boot ("" = unknown)
+	DesktopKeymap  string // X11/Wayland layout(s) as reported by localectl, e.g. "de" or "us,de" ("" = unknown)
+	DesktopVariant string // X11 variant(s) as reported by localectl, e.g. "nodeadkeys" ("" = none or unknown)
+	BootKeymap     string // vconsole keymap from BootKeymapSource ("" = unknown)
+	// BootKeymapSource says where BootKeymap came from. Only
+	// KeymapFromCmdline applies to every initramfs; KeymapFromVconsole is the
+	// running system's /etc/vconsole.conf, which an initramfs may not contain
+	// (see Deployment.Keymap).
+	BootKeymapSource string
 
 	Deployments []Deployment
 	Devices     []LUKSDevice
 }
+
+// Values of Facts.BootKeymapSource.
+const (
+	KeymapFromCmdline  = "cmdline"       // rd.vconsole.keymap= / vconsole.keymap= on /proc/cmdline
+	KeymapFromVconsole = "vconsole.conf" // /etc/vconsole.conf of the running system
+)
 
 // ErrNotImplemented marks contract stubs that are still being implemented.
 var ErrNotImplemented = errors.New("not implemented")

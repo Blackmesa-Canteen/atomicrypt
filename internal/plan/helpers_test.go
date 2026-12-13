@@ -89,15 +89,16 @@ func mkVol(specs ...sspec) *luks.Volume {
 // goodFacts is a healthy Aurora-like system: everything allows TPM2+PIN.
 func goodFacts() probe.Facts {
 	return probe.Facts{
-		IsRoot:         true,
-		SystemdVersion: 262,
-		TPMPresent:     probe.Yes,
-		SecureBoot:     probe.Yes,
-		Lockout:        &probe.Lockout{Counter: 0, MaxAuthFail: 32},
-		Platform:       "fedora-atomic",
-		UBlue:          true,
-		DesktopKeymap:  "us",
-		BootKeymap:     "us",
+		IsRoot:           true,
+		SystemdVersion:   262,
+		TPMPresent:       probe.Yes,
+		SecureBoot:       probe.Yes,
+		Lockout:          &probe.Lockout{Counter: 0, MaxAuthFail: 32},
+		Platform:         "fedora-atomic",
+		UBlue:            true,
+		DesktopKeymap:    "us",
+		BootKeymap:       "us",
+		BootKeymapSource: probe.KeymapFromCmdline,
 		Deployments: []probe.Deployment{
 			{ID: "booted", Booted: true, SystemdVersion: 262, TPM2Support: probe.Yes},
 			{ID: "staged", Staged: true, SystemdVersion: 262, TPM2Support: probe.Yes},

@@ -3,7 +3,8 @@
 // Security contract (design §3 I8, I11):
 //   - programs are run by absolute path only;
 //   - the environment is replaced by a minimal one (PATH=/usr/sbin:/usr/bin,
-//     LC_ALL=C, TERM passed through); SYSTEMD_* and CRYPTSETUP_* never leak;
+//     LC_ALL=C.UTF-8 so systemd prints UTF-8 such as the recovery-key QR
+//     code, TERM passed through); SYSTEMD_* and CRYPTSETUP_* never leak;
 //   - secrets are passed only through Cmd.Secret on file descriptor 3, never
 //     argv or environment; the pipe write end is closed after writing so the
 //     child sees EOF; no trailing newline is added;

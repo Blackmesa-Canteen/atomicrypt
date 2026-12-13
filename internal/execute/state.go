@@ -11,17 +11,21 @@ import (
 )
 
 // slotSig / tokenSig are the comparable parts of the header. FileBacked is
-// ignored: it comes from probe, not from the header.
+// ignored: it comes from probe, not from the header. The fingerprints make a
+// slot or token that another tool replaced in place (same ID) a change.
 type slotSig struct {
-	Kind   luks.SlotKind
-	Shared bool
-	Token  int // -1 = none
+	Kind        luks.SlotKind
+	Shared      bool
+	Token       int // -1 = none
+	Unbound     bool
+	Fingerprint string
 }
 
 type tokenSig struct {
-	Type     string
-	Keyslots []luks.SlotID
-	TPM2     *luks.TPM2
+	Type        string
+	Keyslots    []luks.SlotID
+	TPM2        *luks.TPM2
+	Fingerprint string
 }
 
 func slotSigs(v *luks.Volume) map[luks.SlotID]slotSig {
@@ -31,7 +35,7 @@ func slotSigs(v *luks.Volume) map[luks.SlotID]slotSig {
 		if s.Token != nil {
 			t = s.Token.ID
 		}
-		m[s.ID] = slotSig{Kind: s.Kind, Shared: s.Shared, Token: t}
+		m[s.ID] = slotSig{Kind: s.Kind, Shared: s.Shared, Token: t, Unbound: s.Unbound, Fingerprint: s.Fingerprint}
 	}
 	return m
 }
@@ -49,7 +53,7 @@ func tokenSigs(v *luks.Volume) map[int]tokenSig {
 			}
 			tp = &c
 		}
-		m[t.ID] = tokenSig{Type: t.Type, Keyslots: ks, TPM2: tp}
+		m[t.ID] = tokenSig{Type: t.Type, Keyslots: ks, TPM2: tp, Fingerprint: t.Fingerprint}
 	}
 	return m
 }

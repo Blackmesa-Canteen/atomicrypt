@@ -228,35 +228,25 @@ func TestRunFaultInjection(t *testing.T) {
 			if !mutating(st.Action) {
 				continue
 			}
+			// A failed command that changed the header leaves an unknown
+			// state: even the expected change may be another tool's. Stop,
+			// keep the record, roll nothing back.
 			t.Run(f.name+"/effect but failure "+st.ID, func(t *testing.T) {
 				e, p := setup(t, f)
 				e.disk.applyFail[k] = true
 				res := e.ex.Run(context.Background(), p)
-				if st.PointOfNoReturn {
-					if res.Outcome != Interrupted {
-						t.Fatalf("outcome %v: %v", res.Outcome, res.Err)
-					}
-					if e.j.cur == nil || !strings.Contains(e.j.cur.RevertCmd, "not possible") || e.j.cur.FinishCmd == "" {
-						t.Fatalf("journal %+v", e.j.cur)
-					}
-					sameShape(t, p.After, e.disk.volume())
-					if len(e.disk.calls) != k+1 {
-						t.Errorf("%d calls after the point of no return", len(e.disk.calls))
-					}
-					return
-				}
-				if res.Outcome != Failed {
+				if res.Outcome != Interrupted || !strings.Contains(res.Err.Error(), "unknown") {
 					t.Fatalf("outcome %v: %v", res.Outcome, res.Err)
 				}
-				requireUnchanged(t, p, e.disk)
-				all := append([]int{si}, prior...)
-				if got, want := len(e.disk.calls), k+1+len(all); got != want {
-					t.Fatalf("%d calls, want %d", got, want)
+				if len(e.disk.calls) != k+1 {
+					t.Fatalf("%d calls; nothing may run after an unknown state", len(e.disk.calls))
 				}
-				for n, j := range all {
-					if got, want := e.disk.argv(k+1+n), rollbackArgv(p, j); got != want {
-						t.Errorf("rollback:\n got %s\nwant %s", got, want)
-					}
+				in := e.j.cur
+				if in == nil || in.StepID != st.ID || in.FinishCmd == "" || in.UUID != testUUID || e.j.clears != 0 {
+					t.Fatalf("journal %+v clears %d", in, e.j.clears)
+				}
+				if st.PointOfNoReturn && len(prior) > 0 && !strings.HasPrefix(in.RevertCmd, "only if step "+st.ID+" did NOT complete") {
+					t.Errorf("revert %q", in.RevertCmd)
 				}
 			})
 
@@ -637,7 +627,8 @@ func TestRunIntentRecords(t *testing.T) {
 	if !strings.Contains(first.RevertCmd, "if step add completed: "+kill+" 3") {
 		t.Errorf("revert %q", first.RevertCmd)
 	}
-	if second.StepID != "kill-old" || second.Resolved["new-slot:add"] != "3" || second.RevertCmd != kill+" 3" || second.FinishCmd != kill+" 0" {
+	if second.StepID != "kill-old" || second.Resolved["new-slot:add"] != "3" ||
+		second.RevertCmd != "only if step kill-old did NOT complete (else not possible): "+kill+" 3" || second.FinishCmd != kill+" 0" {
 		t.Errorf("second %+v", second)
 	}
 }
@@ -748,5 +739,137 @@ func TestDiffMatch(t *testing.T) {
 	d3.tokens[0] = tk
 	if _, err := diff(pre, d3.volume()); err == nil {
 		t.Error("moved token accepted")
+	}
+}
+
+// I7: a leftover intent record blocks the run and is never cleared by it.
+func TestRunPendingIntent(t *testing.T) {
+	e, p := setup(t, flows[0])
+	old := Intent{Version: 1, Op: "tpm-enroll", Device: testDev, UUID: testUUID, StepID: "wipe-old"}
+	e.j.cur = &old
+	res := e.ex.Run(context.Background(), p)
+	if res.Outcome != Failed || !errors.Is(res.Err, ErrPendingIntent) || !strings.Contains(res.Err.Error(), testUUID) {
+		t.Fatalf("%v: %v", res.Outcome, res.Err)
+	}
+	if len(e.disk.calls) != 0 || len(e.j.writes) != 0 || e.j.clears != 0 || e.j.cur == nil || e.j.cur.StepID != "wipe-old" {
+		t.Fatalf("calls %d writes %d clears %d cur %+v", len(e.disk.calls), len(e.j.writes), e.j.clears, e.j.cur)
+	}
+
+	e, p = setup(t, flows[0])
+	e.ex.Journal = errJournal{e.j}
+	if res := e.ex.Run(context.Background(), p); res.Outcome != Failed || !errors.Is(res.Err, errBoom) || len(e.disk.calls) != 0 {
+		t.Fatalf("unreadable journal: %v: %v", res.Outcome, res.Err)
+	}
+}
+
+type errJournal struct{ *fakeJournal }
+
+func (errJournal) Read() (*Intent, error) { return nil, errBoom }
+
+// fail() clears only a record this run wrote.
+func TestRunClearsOnlyOwnRecord(t *testing.T) {
+	t.Run("not confirmed before any write", func(t *testing.T) {
+		e, p := setup(t, flows[1])
+		e.ui.showErr = errBoom
+		if res := e.ex.Run(context.Background(), p); res.Outcome != Aborted || e.j.clears != 0 {
+			t.Fatalf("%v clears %d", res.Outcome, e.j.clears)
+		}
+	})
+	t.Run("first intent write fails", func(t *testing.T) {
+		e, p := setup(t, flows[0])
+		e.j.failAt[0] = errBoom
+		if res := e.ex.Run(context.Background(), p); res.Outcome != Failed || len(e.disk.calls) != 0 {
+			t.Fatalf("%v calls %d", res.Outcome, len(e.disk.calls))
+		}
+		// The write was attempted, so a partial record may be ours: clearing
+		// it is allowed; Run refused up front if a foreign one existed.
+		if e.j.cur != nil {
+			t.Fatal("record left")
+		}
+	})
+	t.Run("own record cleared after rollback", func(t *testing.T) {
+		e, p := setup(t, flows[0])
+		e.disk.verifyFails = 99
+		if res := e.ex.Run(context.Background(), p); res.Outcome != Failed || e.j.clears != 1 || e.j.cur != nil {
+			t.Fatalf("%v clears %d", res.Outcome, e.j.clears)
+		}
+	})
+}
+
+// A foreign slot appears exactly where our step would put its slot while our
+// command fails: rolling "our" slot back would destroy the other tool's.
+func TestRunForeignSlotAtPlannedID(t *testing.T) {
+	t.Run("luksAddKey", func(t *testing.T) {
+		e, p := setup(t, flows[0]) // pw0 tpm1 rec2 -> new slot 3
+		e.disk.before[0] = func(d *fakeDisk) { d.slots[3] = true; d.fp[3] = "foreign" }
+		res := e.ex.Run(context.Background(), p)
+		if res.Outcome != Interrupted || !strings.Contains(res.Err.Error(), "unknown") {
+			t.Fatalf("%v: %v", res.Outcome, res.Err)
+		}
+		if len(e.disk.calls) != 1 || !e.disk.slots[3] || e.disk.fp[3] != "foreign" {
+			t.Fatalf("calls %d slots %v", len(e.disk.calls), e.disk.slots)
+		}
+		if e.j.cur == nil || e.j.cur.StepID != "add" || e.j.clears != 0 {
+			t.Fatalf("intent %+v", e.j.cur)
+		}
+	})
+	t.Run("recovery enroll", func(t *testing.T) {
+		e, p := setup(t, flows[2]) // pw0 tpm1 -> recovery would land in slot 2
+		e.disk.before[0] = func(d *fakeDisk) { d.addSlot(luks.KindRecovery, nil) }
+		e.disk.fail[0] = true
+		res := e.ex.Run(context.Background(), p)
+		if res.Outcome != Interrupted || len(e.disk.calls) != 1 || !e.disk.slots[2] || e.j.cur == nil {
+			t.Fatalf("%v: %v (calls %d)", res.Outcome, res.Err, len(e.disk.calls))
+		}
+		if countCalls(e.disk, "--wipe-slot") != 0 {
+			t.Fatal("wiped a slot after an unknown change")
+		}
+	})
+}
+
+// I6: a slot or token replaced in place (same ID, same kind) is a change.
+func TestRunReplacedInPlace(t *testing.T) {
+	t.Run("slot between add and verify", func(t *testing.T) {
+		e, p := setup(t, flows[0])
+		e.disk.after[0] = func(d *fakeDisk) { d.fp[1] = "replaced" }
+		res := e.ex.Run(context.Background(), p)
+		if res.Outcome != Interrupted || !strings.Contains(res.Err.Error(), "I6") || len(e.disk.calls) != 1 {
+			t.Fatalf("%v: %v", res.Outcome, res.Err)
+		}
+	})
+	t.Run("token between add and verify", func(t *testing.T) {
+		e, p := setup(t, flows[0])
+		e.disk.after[0] = func(d *fakeDisk) { d.tfp[0] = "replaced" }
+		res := e.ex.Run(context.Background(), p)
+		if res.Outcome != Interrupted || !strings.Contains(res.Err.Error(), "I6") || len(e.disk.calls) != 1 {
+			t.Fatalf("%v: %v", res.Outcome, res.Err)
+		}
+	})
+	t.Run("before the run", func(t *testing.T) {
+		d := newDisk(t, pw(0), tpm(1, 7))
+		d.fp[0] = "orig"
+		e := newEnv(t, d)
+		p := build(t, plan.PassphraseChange{}, d)
+		d.fp[0] = "replaced"
+		if res := e.ex.Run(context.Background(), p); res.Outcome != Failed || len(d.calls) != 0 {
+			t.Fatalf("%v calls %d", res.Outcome, len(d.calls))
+		}
+	})
+}
+
+// The fake disk only lets --token-only verify a TPM2 token enrolled in this run.
+func TestFakeDiskTokenOnlyRequiresNewToken(t *testing.T) {
+	d := newDisk(t, pw(0), tpm(1, 7))
+	verify := func(tok int) int {
+		res, _ := d.Run(context.Background(), runner.Cmd{Path: runner.Cryptsetup, Stdin: runner.StdinTTY,
+			Args: []string{"open", "--test-passphrase", "--tries=1", "--token-only", "--token-id", strconv.Itoa(tok), testDev}})
+		return res.ExitCode
+	}
+	if verify(0) == 0 {
+		t.Fatal("pre-existing token accepted")
+	}
+	d.Run(context.Background(), runner.Cmd{Path: runner.SystemdCryptenroll, Args: []string{"--tpm2-device=auto", "--tpm2-pcrs=7", testDev}})
+	if verify(1) != 0 {
+		t.Fatal("token enrolled in this run rejected")
 	}
 }

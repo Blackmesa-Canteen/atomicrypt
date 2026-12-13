@@ -65,11 +65,16 @@ const (
 	rootUUID    = "11110000-0000-0000-0000-000000000002"
 )
 
-func lsinitrdListing(systemd string, tpm bool) string {
-	s := "Image: x: 30M\n========\nusr/lib/systemd/libsystemd-shared-" + systemd + ".so\n"
+func lsinitrdListing(systemd string, tpm, vconsole bool) string {
+	s := "Image: x: 30M\n========\n-rw-r--r--   1 root     root      4022 Dec  6 12:00 usr/lib/systemd/libsystemd-shared-" + systemd + ".so\n"
 	if tpm {
 		s += "usr/lib64/cryptsetup/libcryptsetup-token-systemd-tpm2.so\nusr/lib64/libtss2-esys.so.0\n"
 	}
+	if vconsole {
+		s += "-rw-r--r--   1 root     root        17 Dec  6 12:00 etc/vconsole.conf\n"
+	}
+	// Look-alike names must not count as the file.
+	s += "usr/share/doc/etc/vconsole.conf.example\n"
 	return s
 }
 
@@ -87,9 +92,9 @@ func auroraSetup(t *testing.T) (*fakeRunner, fstest.MapFS) {
 		runner.Cryptsetup + " isLuks --type luks2 /dev/nvme0n1p3":      {ExitCode: 0},
 		runner.RpmOstree + " status --json":                            capture(t, "aurora/rpm-ostree-status.json"),
 		runner.Tpm2Getcap + " properties-variable":                     capture(t, "swtpm/getcap-properties-variable.txt"),
-		runner.Lsinitrd + " " + img(bootedBoot):                        out(lsinitrdListing("262", true)),
+		runner.Lsinitrd + " " + img(bootedBoot):                        out(lsinitrdListing("262", true, true)),
 		runner.Lsinitrd + " -f etc/vconsole.conf " + img(bootedBoot):   out("KEYMAP=\"us\"\n"),
-		runner.Lsinitrd + " " + img(rollBoot):                          out(lsinitrdListing("259", false)),
+		runner.Lsinitrd + " " + img(rollBoot):                          out(lsinitrdListing("259", false, false)),
 		runner.Lsinitrd + " -f etc/vconsole.conf " + img(rollBoot):     {ExitCode: 1},
 	}}
 	link := func(boot, sum string) *fstest.MapFile {
@@ -132,7 +137,7 @@ func TestGatherAurora(t *testing.T) {
 	if f.Platform != "fedora-atomic" || !f.UBlue {
 		t.Errorf("platform: %q ublue=%v", f.Platform, f.UBlue)
 	}
-	if f.DesktopKeymap != "us" || f.BootKeymap != "us" {
+	if f.DesktopKeymap != "us" || f.BootKeymap != "us" || f.BootKeymapSource != KeymapFromCmdline {
 		t.Errorf("keymaps: %q %q", f.DesktopKeymap, f.BootKeymap)
 	}
 
@@ -152,11 +157,14 @@ func TestGatherAurora(t *testing.T) {
 	if !staged.Staged || staged.ID != stagedSum || staged.TPM2Support != Unknown || staged.Rollback {
 		t.Errorf("staged: %+v", staged)
 	}
+	if staged.KeymapKnown || staged.Keymap != "" {
+		t.Errorf("staged initramfs was not inspected, keymap must be unknown: %+v", staged)
+	}
 	if !booted.Booted || booted.ID != bootedSum || booted.Rollback || booted.TPM2Support != Yes ||
-		booted.SystemdVersion != 262 || booted.Keymap != "us" {
+		booted.SystemdVersion != 262 || booted.Keymap != "us" || !booted.KeymapKnown {
 		t.Errorf("booted: %+v", booted)
 	}
-	if !rb.Rollback || rb.ID != rollbackSum || rb.TPM2Support != No || rb.SystemdVersion != 259 || rb.Keymap != "" {
+	if !rb.Rollback || rb.ID != rollbackSum || rb.TPM2Support != No || rb.SystemdVersion != 259 || rb.Keymap != "" || !rb.KeymapKnown {
 		t.Errorf("rollback: %+v", rb)
 	}
 
@@ -270,18 +278,26 @@ func TestPlatform(t *testing.T) {
 }
 
 func TestKeymapSources(t *testing.T) {
-	run := func(files fstest.MapFS) string {
+	run := func(files fstest.MapFS) (string, string) {
 		f, _ := GatherWith(context.Background(), &fakeRunner{}, files)
-		return f.BootKeymap
+		return f.BootKeymap, f.BootKeymapSource
 	}
-	if got := run(fstest.MapFS{"proc/cmdline": {Data: []byte("quiet vconsole.keymap=de rd.vconsole.keymap=fr\n")}}); got != "fr" {
-		t.Errorf("rd. wins: %q", got)
+	if got, src := run(fstest.MapFS{"proc/cmdline": {Data: []byte("quiet vconsole.keymap=de rd.vconsole.keymap=fr\n")}}); got != "fr" || src != KeymapFromCmdline {
+		t.Errorf("rd. wins: %q %q", got, src)
 	}
-	if got := run(fstest.MapFS{"proc/cmdline": {Data: []byte("quiet\n")}, "etc/vconsole.conf": {Data: []byte("# c\nKEYMAP=\"de-nodeadkeys\"\nFONT=x\n")}}); got != "de-nodeadkeys" {
-		t.Errorf("vconsole.conf: %q", got)
+	if got, src := run(fstest.MapFS{"proc/cmdline": {Data: []byte("quiet\n")}, "etc/vconsole.conf": {Data: []byte("# c\nKEYMAP=\"de-nodeadkeys\"\nFONT=x\n")}}); got != "de-nodeadkeys" || src != KeymapFromVconsole {
+		t.Errorf("vconsole.conf: %q %q", got, src)
+	}
+	if got, src := run(fstest.MapFS{}); got != "" || src != "" {
+		t.Errorf("none: %q %q", got, src)
 	}
 	if got := parseLocalectlX11Layout("   X11 Layout: n/a\n"); got != "" {
 		t.Errorf("n/a: %q", got)
+	}
+	// localectl output is the same in the C.UTF-8 locale the runner uses.
+	lc := "System Locale: LANG=C.UTF-8\n    VC Keymap: de-nodeadkeys\n   X11 Layout: de,us\n  X11 Variant: nodeadkeys,\n"
+	if parseLocalectlX11Layout(lc) != "de,us" || parseLocalectlField(lc, "X11 Variant") != "nodeadkeys," {
+		t.Errorf("localectl fields")
 	}
 }
 
@@ -309,7 +325,7 @@ func TestLuksVersionAndInactive(t *testing.T) {
 func TestNonOstreeDeployment(t *testing.T) {
 	img := "boot/initramfs-6.1.0.img"
 	fr := &fakeRunner{answers: map[string]runner.Result{
-		runner.Lsinitrd + " /" + img:                      out(lsinitrdListing("255", true)),
+		runner.Lsinitrd + " /" + img:                      out(lsinitrdListing("255", true, true)),
 		runner.Lsinitrd + " -f etc/vconsole.conf /" + img: out("KEYMAP=de\n"),
 	}}
 	fsys := fstest.MapFS{
@@ -326,8 +342,45 @@ func TestNonOstreeDeployment(t *testing.T) {
 		t.Fatalf("%+v", f)
 	}
 	d := f.Deployments[0]
-	if d.ID != "6.1.0" || !d.Booted || d.TPM2Support != Yes || d.SystemdVersion != 255 || d.Keymap != "de" {
+	if d.ID != "6.1.0" || !d.Booted || d.TPM2Support != Yes || d.SystemdVersion != 255 || d.Keymap != "de" || !d.KeymapKnown {
 		t.Errorf("%+v", d)
+	}
+}
+
+func TestInitramfsKeymapKnown(t *testing.T) {
+	img := "boot/initramfs-6.1.0.img"
+	for _, tc := range []struct {
+		name    string
+		answers map[string]runner.Result
+		keymap  string
+		known   bool
+	}{
+		{"no vconsole.conf means us", map[string]runner.Result{
+			runner.Lsinitrd + " /" + img: out(lsinitrdListing("262", true, false)),
+		}, "", true},
+		{"vconsole.conf without KEYMAP", map[string]runner.Result{
+			runner.Lsinitrd + " /" + img:                      out(lsinitrdListing("262", true, true)),
+			runner.Lsinitrd + " -f etc/vconsole.conf /" + img: out("FONT=eurlatgr\n"),
+		}, "", true},
+		{"vconsole.conf unreadable", map[string]runner.Result{
+			runner.Lsinitrd + " /" + img:                      out(lsinitrdListing("262", true, true)),
+			runner.Lsinitrd + " -f etc/vconsole.conf /" + img: {ExitCode: 1},
+		}, "", false},
+		{"listing fails", map[string]runner.Result{
+			runner.Lsinitrd + " /" + img: {ExitCode: 1},
+		}, "", false},
+		{"lsinitrd missing", map[string]runner.Result{}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := fstest.MapFS{"proc/sys/kernel/osrelease": {Data: []byte("6.1.0\n")}, img: {}}
+			f, err := GatherWith(context.Background(), &fakeRunner{answers: tc.answers}, fsys)
+			if err != nil || len(f.Deployments) != 1 {
+				t.Fatalf("%+v %v", f, err)
+			}
+			if d := f.Deployments[0]; d.Keymap != tc.keymap || d.KeymapKnown != tc.known {
+				t.Errorf("%+v", d)
+			}
+		})
 	}
 }
 

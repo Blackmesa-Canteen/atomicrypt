@@ -41,6 +41,11 @@ type Token struct {
 	Type     string
 	Keyslots []SlotID
 	TPM2     *TPM2 // non-nil only for Type == TokenTPM2
+
+	// Fingerprint is the hex SHA-256 of the token's JSON object (compacted,
+	// key order as reported). It changes whenever the token is replaced or
+	// edited, even if its ID, type and keyslots stay the same.
+	Fingerprint string
 }
 
 // SlotKind is the coarse classification used by the planner.
@@ -52,8 +57,12 @@ const (
 	KindTPM2     SlotKind = "tpm2"
 	KindFIDO2    SlotKind = "fido2"
 	KindPKCS11   SlotKind = "pkcs11"
-	KindOther    SlotKind = "other" // token of an unknown type
+	KindOther    SlotKind = "other" // token of an unknown type, or a keyslot that is not a plain luks2 keyslot bound to the volume key (never human)
 )
+
+// KeyslotTypeLUKS2 is the type of an ordinary LUKS2 keyslot. Other types
+// (e.g. "reencrypt") are never unlock methods atomicrypt manages.
+const KeyslotTypeLUKS2 = "luks2"
 
 // Slot is one LUKS2 keyslot. A slot referenced by several tokens takes the
 // first token in ascending token-ID order; Shared reports that case.
@@ -62,6 +71,16 @@ type Slot struct {
 	Kind   SlotKind
 	Token  *Token // nil when no token references the slot
 	Shared bool   // referenced by more than one token (unusual; planner refuses)
+
+	// Type is the keyslot's "type" field ("luks2" for ordinary keyslots).
+	Type string
+	// Unbound: no digest references the keyslot, so it does not unlock the
+	// volume key (an unbound keyslot, e.g. from cryptsetup --unbound).
+	Unbound bool
+	// Fingerprint is the hex SHA-256 of the keyslot's JSON object (compacted,
+	// key order as reported). It changes whenever the keyslot is replaced,
+	// even if the ID stays the same.
+	Fingerprint string
 
 	// FileBacked is set by probe (not by Parse) when the slot's secret is
 	// stored in a file referenced from /etc/crypttab (e.g. GNOME Disks'

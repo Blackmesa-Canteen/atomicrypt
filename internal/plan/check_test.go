@@ -86,6 +86,14 @@ func TestCheckRejectsUnsafePlans(t *testing.T) {
 		{"verify changes slots", tpmRe, func(p *Plan) { p.Steps[1].Expect.Removed = []luks.SlotID{1} }, "must not change"},
 		{"enroll adds wrong kind", tpmRe, func(p *Plan) { p.Steps[0].Expect.Added = []luks.SlotKind{luks.KindFIDO2} }, "exactly one"},
 		{"unknown placeholder", tpmRe, func(p *Plan) { p.Steps[1].Cmd.Args[5] = "{new-token:nope}" }, "not resolved"},
+		{"tpm verify of a pre-existing token", tpmRe, func(p *Plan) { p.Steps[1].Cmd.Args[5] = "0" }, "token-id"},
+		{"tpm verify with slot placeholder", tpmRe, func(p *Plan) { p.Steps[1].Cmd.Args[5] = "{new-slot:enroll}" }, "slot placeholder"},
+		{"recovery verify types the token ID", func(t *testing.T) *Plan { return mustBuild(t, RecoveryAdd{}, mkVol(pw(0))) }, func(p *Plan) {
+			p.Steps[1].Cmd.Args[5] = "{new-token:enroll}"
+		}, "token placeholder"},
+		{"rollback wipes the token ID", tpmRe, func(p *Plan) { p.Steps[0].Rollback.Cmd.Args[0] = "--wipe-slot={new-token:enroll}" }, "token placeholder"},
+		{"enroll claims a slot ID", tpmRe, func(p *Plan) { p.Steps[0].Expect.AddedIDs = []luks.SlotID{3} }, "AddedIDs"},
+		{"verify claims itself", pass, func(p *Plan) { p.Steps[1].ProvenNewSlot = "verify" }, "itself"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

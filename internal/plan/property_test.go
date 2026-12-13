@@ -22,6 +22,36 @@ func genTristate(t *rapid.T, label string) probe.Tristate {
 	return rapid.SampledFrom([]probe.Tristate{probe.Unknown, probe.Yes, probe.Yes, probe.No}).Draw(t, label)
 }
 
+// genKeymaps mixes equal names, latin-family names and an exotic layout.
+var genKeymaps = []string{"", "us", "us", "de", "de-latin1-nodeadkeys", "dvorak"}
+
+// genBootKeymaps is an independent model of the boot keymaps (I5): the
+// cmdline keymap applies everywhere, else each bootable initramfs' keymap,
+// "us" when it has none, "?" when unknown.
+func genBootKeymaps(f probe.Facts) []string {
+	if f.BootKeymapSource == probe.KeymapFromCmdline && f.BootKeymap != "" {
+		return []string{f.BootKeymap}
+	}
+	var out []string
+	for _, d := range f.Deployments {
+		if !(d.Booted || d.Staged || d.Rollback || d.Pinned) {
+			continue
+		}
+		switch {
+		case d.Keymap != "":
+			out = append(out, d.Keymap)
+		case d.KeymapKnown:
+			out = append(out, "us")
+		default:
+			out = append(out, "?")
+		}
+	}
+	if len(out) == 0 {
+		return []string{"?"}
+	}
+	return out
+}
+
 func genVolume(t *rapid.T) *luks.Volume {
 	n := rapid.IntRange(1, 8).Draw(t, "nslots")
 	ids := rapid.SliceOfNDistinct(rapid.IntRange(0, 31), n, n, rapid.ID[int]).Draw(t, "ids")
@@ -52,12 +82,15 @@ func genVolume(t *rapid.T) *luks.Volume {
 
 func genFacts(t *rapid.T) probe.Facts {
 	f := probe.Facts{
-		SystemdVersion: rapid.SampledFrom([]int{0, 255, 257, 262, 263}).Draw(t, "sd"),
+		SystemdVersion: rapid.SampledFrom([]int{0, 252, 253, 255, 257, 261, 262, 263}).Draw(t, "sd"),
 		TPMPresent:     genTristate(t, "tpm"),
 		SecureBoot:     genTristate(t, "sb"),
 		UBlue:          rapid.Bool().Draw(t, "ublue"),
-		DesktopKeymap:  rapid.SampledFrom([]string{"", "us", "us", "de"}).Draw(t, "dk"),
-		BootKeymap:     rapid.SampledFrom([]string{"", "us", "us", "de"}).Draw(t, "bk"),
+		DesktopKeymap:  rapid.SampledFrom(genKeymaps).Draw(t, "dk"),
+		BootKeymap:     rapid.SampledFrom(genKeymaps).Draw(t, "bk"),
+	}
+	if f.BootKeymap != "" {
+		f.BootKeymapSource = rapid.SampledFrom([]string{probe.KeymapFromCmdline, probe.KeymapFromVconsole, ""}).Draw(t, "bksrc")
 	}
 	if rapid.IntRange(0, 4).Draw(t, "haveLockout") > 0 {
 		max := rapid.IntRange(0, 32).Draw(t, "maxauth")
@@ -77,6 +110,8 @@ func genFacts(t *rapid.T) probe.Facts {
 			Pinned:         rapid.Bool().Draw(t, "pinned"),
 			SystemdVersion: rapid.SampledFrom([]int{0, 255, 262, 263}).Draw(t, "dsd"),
 			TPM2Support:    genTristate(t, "dtpm"),
+			Keymap:         rapid.SampledFrom(genKeymaps).Draw(t, "dkm"),
+			KeymapKnown:    rapid.Bool().Draw(t, "dkmknown"),
 		})
 	}
 	switch rapid.IntRange(0, 2).Draw(t, "dev") {
@@ -152,6 +187,9 @@ func TestPropertyBuildTPM(t *testing.T) {
 func checkBuild(t *rapid.T, v *luks.Volume, f probe.Facts, req Request) {
 	p, err := Build(req, v, f)
 	if err != nil {
+		if r, ok := req.(TPMEnroll); ok && r.PinMode == "direct" && f.SystemdVersion < 262 && strings.Contains(err.Error(), "direct") {
+			return // malformed request for this systemd, not a refusal
+		}
 		if !IsRefusal(err) {
 			t.Fatalf("non-refusal error: %v", err)
 		}
@@ -206,8 +244,18 @@ func checkBuild(t *rapid.T, v *luks.Volume, f probe.Facts, req Request) {
 		nw, _ := v.FreeSlot()
 		delete(expect, old)
 		expect[nw] = luks.KindPassword
-		if r.Generate && !r.KeymapConfirmed && f.DesktopKeymap != "" && f.BootKeymap != "" && f.DesktopKeymap != f.BootKeymap {
-			t.Fatal("I5: generated passphrase planned despite keymap mismatch")
+		if r.Generate && !r.KeymapConfirmed {
+			family := func(k string) string {
+				return map[string]string{"us": "us", "de": "de", "de-latin1-nodeadkeys": "de"}[k]
+			}
+			for _, bk := range genBootKeymaps(f) {
+				if f.DesktopKeymap == "" || bk == "?" {
+					t.Fatalf("I5: generated passphrase planned with unknown keymap (desktop %q, boot %q)", f.DesktopKeymap, bk)
+				}
+				if bk != f.DesktopKeymap && (family(bk) == "" || family(f.DesktopKeymap) == "") {
+					t.Fatalf("I5: generated passphrase planned despite keymap mismatch (desktop %q, boot %q)", f.DesktopKeymap, bk)
+				}
+			}
 		}
 	case RecoveryAdd:
 		if r.Replace {
@@ -235,6 +283,16 @@ func checkBuild(t *rapid.T, v *luks.Volume, f probe.Facts, req Request) {
 func checkTPMPlan(t *rapid.T, r TPMEnroll, v *luks.Volume, f probe.Facts, p *Plan) {
 	if f.TPMPresent != probe.Yes {
 		t.Fatal("planned without a TPM")
+	}
+	if f.SystemdVersion < 253 {
+		t.Fatalf("planned with systemd %d", f.SystemdVersion)
+	}
+	args := strings.Join(p.Steps[0].Cmd.Args, " ")
+	if strings.Contains(args, "--tpm2-pcrlock=") != (f.SystemdVersion >= 255) {
+		t.Fatalf("systemd %d: argv %q", f.SystemdVersion, args)
+	}
+	if strings.Contains(args, "--tpm2-with-pin=direct") && f.SystemdVersion < 262 {
+		t.Fatalf("systemd %d: argv %q", f.SystemdVersion, args)
 	}
 	if f.Lockout != nil && (f.Lockout.InLockout || f.Lockout.Remaining() < 3) {
 		t.Fatal("I9: planned with lockout budget exhausted")
@@ -281,60 +339,319 @@ func checkTPMPlan(t *rapid.T, r TPMEnroll, v *luks.Volume, f probe.Facts, p *Pla
 	}
 }
 
-// TestPropertyCheckMutations: dropping, duplicating or swapping steps of a
-// valid plan never yields a plan that Check accepts but that removes a slot
-// before a human proof or before the new slot was verified.
+// TestPropertyCheckMutations: mutating a valid plan (dropping, swapping
+// steps; flipping flags; retargeting argv slot/token IDs and placeholders;
+// changing Expect and proof claims, in main and rollback steps) never yields
+// a plan that Check accepts but that an independent model of I3, I4, I6 and
+// I9 rejects.
 func TestPropertyCheckMutations(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		v := genVolume(t)
-		p, err := Build(genRequest(t), v, goodFacts())
+		req := genRequest(t)
+		if pc, ok := req.(PassphraseChange); ok {
+			pc.KeymapConfirmed = true
+			req = pc
+		}
+		p, err := Build(req, v, goodFacts())
 		if err != nil {
 			return
 		}
-		n := len(p.Steps)
-		switch rapid.IntRange(0, 3).Draw(t, "mut") {
-		case 0:
-			i := rapid.IntRange(0, n-1).Draw(t, "i")
-			p.Steps = slices.Delete(p.Steps, i, i+1)
-		case 1:
-			i, j := rapid.IntRange(0, n-1).Draw(t, "i"), rapid.IntRange(0, n-1).Draw(t, "j")
-			p.Steps[i], p.Steps[j] = p.Steps[j], p.Steps[i]
-		case 2:
-			i := rapid.IntRange(0, n-1).Draw(t, "i")
-			p.Steps[i].ProvesHuman = !p.Steps[i].ProvesHuman
-		case 3:
-			i := rapid.IntRange(0, n-1).Draw(t, "i")
-			p.Steps[i].PointOfNoReturn = !p.Steps[i].PointOfNoReturn
+		for range rapid.IntRange(1, 3).Draw(t, "nmut") {
+			mutatePlan(t, p)
 		}
 		if Check(p) != nil {
 			return
 		}
-		// Independent, coarse model of I3/I4.
-		proven, added, verified := false, false, true
+		checkModel(t, p)
+	})
+}
+
+// mutationValues are argv values a mutation may put in place of a slot or
+// token argument: literals and placeholders, valid or not.
+func mutationValues(p *Plan) []string {
+	vals := []string{"0", "1", "2", "3", "31", "{new-slot:nope}", "{new-token:nope}"}
+	for _, st := range p.Steps {
+		vals = append(vals, Placeholder(PHNewSlot, st.ID), Placeholder(PHNewToken, st.ID))
+	}
+	return vals
+}
+
+func mutatePlan(t *rapid.T, p *Plan) {
+	n := len(p.Steps)
+	if n == 0 {
+		return
+	}
+	i := rapid.IntRange(0, n-1).Draw(t, "i")
+	st := &p.Steps[i]
+	if st.Rollback != nil && rapid.IntRange(0, 3).Draw(t, "inRollback") == 0 {
+		st = st.Rollback
+	}
+	vals := mutationValues(p)
+	val := func(label string) string { return rapid.SampledFrom(vals).Draw(t, label) }
+	stepID := func(label string) string {
+		ids := []string{"", "nope"}
 		for _, s := range p.Steps {
-			if len(s.Expect.Removed) > 0 {
-				if !proven || !verified {
-					t.Fatalf("Check accepted removal before proof/verification: %v", stepIDs(p))
+			ids = append(ids, s.ID)
+		}
+		return rapid.SampledFrom(ids).Draw(t, label)
+	}
+	setFlag := func(flag string) {
+		for k := 0; k+1 < len(st.Cmd.Args); k++ {
+			if st.Cmd.Args[k] == flag {
+				st.Cmd.Args = slices.Clone(st.Cmd.Args)
+				st.Cmd.Args[k+1] = val("flagval")
+			}
+		}
+	}
+	switch rapid.IntRange(0, 10).Draw(t, "mut") {
+	case 0:
+		p.Steps = slices.Delete(p.Steps, i, i+1)
+	case 1:
+		j := rapid.IntRange(0, n-1).Draw(t, "j")
+		p.Steps[i], p.Steps[j] = p.Steps[j], p.Steps[i]
+	case 2:
+		st.ProvesHuman = !st.ProvesHuman
+	case 3:
+		st.PointOfNoReturn = !st.PointOfNoReturn
+	case 4:
+		setFlag("--key-slot")
+	case 5: // kill / wipe targets
+		st.Cmd.Args = slices.Clone(st.Cmd.Args)
+		for k, a := range st.Cmd.Args {
+			if strings.HasPrefix(a, "--wipe-slot=") {
+				t1 := val("wipe1")
+				if rapid.Bool().Draw(t, "two") {
+					t1 += "," + val("wipe2")
 				}
-				if !s.PointOfNoReturn {
-					t.Fatal("Check accepted irreversible removal that is not the point of no return")
+				st.Cmd.Args[k] = "--wipe-slot=" + t1
+			}
+		}
+		if st.Action == ActKillSlot && len(st.Cmd.Args) == 4 {
+			st.Cmd.Args[3] = val("kill")
+		}
+	case 6:
+		setFlag("--token-id")
+	case 7: // Expect.Added / AddedIDs
+		switch rapid.IntRange(0, 3).Draw(t, "addmut") {
+		case 0:
+			st.Expect.Added = nil
+		case 1:
+			st.Expect.Added = []luks.SlotKind{genKind.Draw(t, "addkind")}
+		case 2:
+			st.Expect.Added = append(slices.Clone(st.Expect.Added), genKind.Draw(t, "addkind2"))
+		case 3:
+			st.Expect.AddedIDs = []luks.SlotID{luks.SlotID(rapid.IntRange(0, 31).Draw(t, "addedid"))}
+		}
+	case 8: // Expect.Removed
+		switch rapid.IntRange(0, 2).Draw(t, "rmmut") {
+		case 0:
+			st.Expect.Removed = nil
+		case 1:
+			st.Expect.Removed = []luks.SlotID{luks.SlotID(rapid.IntRange(0, 31).Draw(t, "rmid"))}
+		case 2:
+			st.Expect.Removed = append(slices.Clone(st.Expect.Removed), luks.SlotID(rapid.IntRange(0, 31).Draw(t, "rmid2")))
+		}
+	case 9: // Expect.RemovedNew
+		if id := stepID("rmnew"); id == "" {
+			st.Expect.RemovedNew = nil
+		} else {
+			st.Expect.RemovedNew = []string{id}
+		}
+	case 10: // proof claims
+		if rapid.Bool().Draw(t, "slotClaim") {
+			if rapid.Bool().Draw(t, "nilSlot") {
+				st.ProvenSlot = nil
+			} else {
+				st.ProvenSlot = sid(rapid.IntRange(0, 5).Draw(t, "provenslot"))
+			}
+		} else {
+			st.ProvenNewSlot = stepID("provennew")
+		}
+	}
+}
+
+// checkModel is an independent, coarse model of the invariants, applied to a
+// plan that Check accepted.
+func checkModel(t *rapid.T, p *Plan) {
+	before := map[luks.SlotID]luks.Slot{}
+	for _, s := range p.Before.Slots {
+		before[s.ID] = s
+	}
+	// What each earlier step added: placeholder value -> symbolic slot.
+	addedKind := map[string]luks.SlotKind{}
+	addedID := map[string]string{} // step ID -> literal ID when planned
+	// norm maps an argv slot value to a symbolic slot: "slot:N" for literal
+	// IDs, "new:X" for the slot added by step X.
+	norm := func(a string) string {
+		for x := range addedKind {
+			if a == Placeholder(PHNewSlot, x) || (addedID[x] != "" && a == addedID[x]) {
+				return "new:" + x
+			}
+		}
+		if strings.HasPrefix(a, "{") {
+			return a
+		}
+		return "slot:" + a
+	}
+	removed := map[string]bool{}
+	proven := map[string]bool{} // symbolic slots proven by typing --key-slot
+	anyProof, verified := false, true
+	tpmTries := 0
+
+	checkRemoval := func(st *Step, main bool) {
+		targets, err := removalTargets(st.Action, mustResolveSym(st.Cmd.Args))
+		if err != nil {
+			t.Fatalf("Check accepted malformed removal argv %q", st.Cmd.Args)
+		}
+		var got, want []string
+		for _, x := range targets {
+			got = append(got, norm(x))
+		}
+		for _, id := range st.Expect.Removed {
+			want = append(want, norm(slotArg(id)))
+		}
+		for _, x := range st.Expect.RemovedNew {
+			want = append(want, "new:"+x)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("I6: step %s argv removes %v but Expect says %v", st.ID, got, want)
+		}
+		if !main {
+			return
+		}
+		humanGone := false
+		for _, w := range want {
+			if removed[w] {
+				t.Fatalf("slot %s removed twice", w)
+			}
+			if id, ok := strings.CutPrefix(w, "slot:"); ok {
+				s, exists := before[atoiSlotID(id)]
+				if !exists {
+					t.Fatalf("removes missing slot %s", id)
+				}
+				switch s.Kind {
+				case luks.KindPassword, luks.KindRecovery, luks.KindTPM2:
+				default:
+					t.Fatalf("I6: removes fenced slot %d (%s)", s.ID, s.Kind)
+				}
+				if s.Shared {
+					t.Fatalf("I6: removes shared slot %d", s.ID)
+				}
+				if !st.PointOfNoReturn {
+					t.Fatal("I7: irreversible removal is not the point of no return")
+				}
+				humanGone = humanGone || s.Human()
+			} else if k := addedKind[strings.TrimPrefix(w, "new:")]; k == luks.KindPassword || k == luks.KindRecovery {
+				humanGone = true
+			}
+		}
+		if !anyProof || !verified {
+			t.Fatalf("I3/I4: %s removes before proof/verification: %v", st.ID, stepIDs(p))
+		}
+		if humanGone {
+			ok := false
+			for x := range proven {
+				if !removed[x] && !slices.Contains(want, x) {
+					ok = true
 				}
 			}
-			if s.ProvesHuman {
-				proven = true
+			if !ok {
+				t.Fatalf("I4: %s removes a human slot without a surviving typed proof", st.ID)
 			}
-			if len(s.Expect.Added) > 0 {
-				added, verified = true, false
+		}
+		for _, w := range want {
+			removed[w] = true
+		}
+	}
+
+	for i := range p.Steps {
+		st := &p.Steps[i]
+		e := st.Expect
+		if st.ProvesHuman {
+			ks, hasKS := flagValue(st.Cmd.Args, "--key-slot")
+			switch {
+			case st.ProvenSlot != nil:
+				if !hasKS || ks != slotArg(*st.ProvenSlot) {
+					t.Fatalf("I4: %s claims slot %d but types --key-slot %q", st.ID, *st.ProvenSlot, ks)
+				}
+				if s, ok := before[*st.ProvenSlot]; !ok || !s.Human() || removed["slot:"+ks] {
+					t.Fatalf("I4: %s proves non-human or missing slot %d", st.ID, *st.ProvenSlot)
+				}
+				proven["slot:"+ks] = true
+			case st.ProvenNewSlot == st.ID:
+				t.Fatalf("I4: %s claims to prove its own slot", st.ID)
+			case st.ProvenNewSlot != "":
+				k, ok := addedKind[st.ProvenNewSlot]
+				if !ok || !hasKS || norm(ks) != "new:"+st.ProvenNewSlot || (k != luks.KindPassword && k != luks.KindRecovery) {
+					t.Fatalf("I4: %s claims the slot of %q but types --key-slot %q", st.ID, st.ProvenNewSlot, ks)
+				}
+				proven["new:"+st.ProvenNewSlot] = true
+			default:
+				if st.Action != ActEnrollRecovery && st.Action != ActEnrollTPM2 {
+					t.Fatalf("I4: %s (%s) claims an unspecific proof", st.ID, st.Action)
+				}
 			}
-			if added && (s.Action == ActVerifySlot || s.Action == ActVerifyTPM2) {
+			anyProof = true
+		}
+		if st.Action == ActVerifyTPM2 {
+			tok, _ := flagValue(st.Cmd.Args, "--token-id")
+			x, ok := strings.CutPrefix(strings.TrimSuffix(tok, "}"), "{"+PHNewToken+":")
+			if !ok || addedKind[x] != luks.KindTPM2 || st.ProvesHuman {
+				t.Fatalf("verify-tpm2 %s targets token %q, not a TPM2 token added in this run", st.ID, tok)
+			}
+			tpmTries += st.Attempts
+			verified = true
+		}
+		if st.Action == ActVerifySlot {
+			if ks, _ := flagValue(st.Cmd.Args, "--key-slot"); strings.HasPrefix(norm(ks), "new:") {
 				verified = true
 			}
 		}
-		if !verified {
-			t.Fatal("Check accepted a plan whose new slot is never verified")
+		if len(e.Removed)+len(e.RemovedNew) > 0 {
+			checkRemoval(st, true)
 		}
-		if sim, err := Simulate(p); err != nil || len(humanSlots(&sim)) == 0 {
-			t.Fatal("no human slot left")
+		if len(e.Added) > 0 {
+			if len(e.Added) != 1 || st.Rollback == nil {
+				t.Fatalf("adding step %s: %+v", st.ID, e)
+			}
+			addedKind[st.ID] = e.Added[0]
+			if len(e.AddedIDs) == 1 {
+				addedID[st.ID] = slotArg(e.AddedIDs[0])
+				if nk, _ := flagValue(st.Cmd.Args, "--new-key-slot"); nk != addedID[st.ID] {
+					t.Fatalf("%s adds slot %s but Expect says %s", st.ID, nk, addedID[st.ID])
+				}
+			}
+			verified = false
+			rb := st.Rollback
+			if len(rb.Expect.Removed) != 0 || !slices.Equal(rb.Expect.RemovedNew, []string{st.ID}) {
+				t.Fatalf("rollback of %s removes %+v", st.ID, rb.Expect)
+			}
+			checkRemoval(rb, false)
 		}
-	})
+	}
+	if !verified {
+		t.Fatal("Check accepted a plan whose new slot is never verified")
+	}
+	if tpmTries > 2 {
+		t.Fatalf("I9: %d TPM PIN attempts", tpmTries)
+	}
+	if sim, err := Simulate(p); err != nil || len(humanSlots(&sim)) == 0 {
+		t.Fatal("no human slot left")
+	}
+}
+
+// mustResolveSym leaves placeholders in place (removalTargets only splits).
+func mustResolveSym(args []string) []string { return args }
+
+func atoiSlotID(s string) luks.SlotID {
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return -1
+		}
+		n = n*10 + int(c-'0')
+	}
+	return luks.SlotID(n)
 }

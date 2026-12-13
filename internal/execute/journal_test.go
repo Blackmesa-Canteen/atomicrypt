@@ -85,3 +85,29 @@ func TestFileJournalUnwritableDir(t *testing.T) {
 		t.Fatal("write into read-only dir succeeded")
 	}
 }
+
+func TestMkdirAllSync(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "a", "b", "c")
+	if err := mkdirAllSync(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{filepath.Join(root, "a"), filepath.Join(root, "a", "b"), dir} {
+		if fi, err := os.Stat(d); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s: %v %v", d, fi, err)
+		}
+	}
+	if err := mkdirAllSync(dir); err != nil {
+		t.Fatalf("existing dir: %v", err)
+	}
+	file := filepath.Join(root, "f")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mkdirAllSync(filepath.Join(file, "x")); err == nil {
+		t.Fatal("created a directory below a file")
+	}
+	if err := mkdirAllSync(file); err == nil {
+		t.Fatal("file accepted as directory")
+	}
+}
