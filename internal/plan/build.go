@@ -42,6 +42,10 @@ func Build(req Request, v *luks.Volume, f probe.Facts) (*Plan, error) {
 		p, err = buildDataDisk(r, v)
 	case *DataDiskAutoUnlock:
 		p, err = buildDataDisk(*r, v)
+	case DataDiskCreate:
+		p, err = buildCreate(r, v, f)
+	case *DataDiskCreate:
+		p, err = buildCreate(*r, v, f)
 	default:
 		return nil, fmt.Errorf("plan: unsupported request %T", req)
 	}

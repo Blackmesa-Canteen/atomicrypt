@@ -37,7 +37,7 @@ func (a *app) datadiskCmd() *cobra.Command {
 			return a.autoUnlock(cmd.Context(), pos)
 		},
 	}
-	dd.AddCommand(au)
+	dd.AddCommand(au, a.datadiskCreateCmd())
 	return dd
 }
 
@@ -317,7 +317,7 @@ func (a *app) autoUnlock(ctx context.Context, pos string) error {
 		a.ui.Warn(fmt.Sprintf(ui.MsgRelabelFail, dd.Keyfile, err, dd.Keyfile))
 	}
 
-	res, err := a.execute(ctx, p, read)
+	res, err := a.execute(ctx, p, read, nil)
 	if err != nil { // refused before any step ran
 		a.ui.KeyfileRemoved(dd.Keyfile, sysconf.RemoveKeyfile(dd.Keyfile, createdDir))
 		return err

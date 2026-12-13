@@ -5,6 +5,10 @@ package main
 import (
 	"os"
 	"path/filepath"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/probe"
 )
 
 // hooksCompiled is true only in binaries built with -tags integration, which
@@ -32,5 +36,26 @@ func loadHooks() hooks {
 		skipBinary:     true,
 		stateDir:       dir,
 		etcDir:         etc,
+		fakeDisk:       imageDisk,
 	}
+}
+
+// imageDisk describes a regular image file as an unused whole disk for
+// datadisk create. Its serial is ATOMICRYPT_TEST_SERIAL (unset: none, so
+// the size in bytes is typed instead). wipefs and blkid still examine the
+// real file.
+func imageDisk(path string) (probe.BlockDev, bool) {
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return probe.BlockDev{}, false
+	}
+	return probe.BlockDev{
+		Name:   filepath.Base(path),
+		Path:   path,
+		Type:   "disk",
+		RO:     unix.Access(path, unix.W_OK) != nil,
+		Size:   uint64(fi.Size()), //nolint:gosec // G115: a file size is never negative
+		Model:  "atomicrypt test image",
+		Serial: os.Getenv("ATOMICRYPT_TEST_SERIAL"),
+	}, true
 }

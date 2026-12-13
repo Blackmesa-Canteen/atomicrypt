@@ -6,6 +6,7 @@ package execute
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 
@@ -27,15 +28,21 @@ type UI interface {
 	ShowSecret(ctx context.Context, label string, secret []byte) error
 }
 
-// VolumeReader re-reads the LUKS header (fresh snapshot) of device.
+// VolumeReader re-reads the LUKS header (fresh snapshot) of device. A
+// reader may return ErrNoHeader when the device has no LUKS header; only a
+// plan with BlankBefore (datadisk create) accepts that answer.
 type VolumeReader func(ctx context.Context, device string) (*luks.Volume, error)
+
+// ErrNoHeader is the VolumeReader's answer for a device without a LUKS
+// header (cryptsetup isLuks: not LUKS).
+var ErrNoHeader = errors.New("no LUKS header")
 
 // SecretGenerator produces the generated passphrase for ActGenerateSecret.
 type SecretGenerator func() ([]byte, error)
 
 // Executor runs plans. All fields are required except Audit (nil = discard),
-// Generate (only needed for plans with a generate-secret step) and Now
-// (nil = time.Now).
+// Generate (only needed for plans with a generate-secret step), Recheck
+// (only needed for plans with a format step) and Now (nil = time.Now).
 type Executor struct {
 	Runner   runner.Runner
 	Read     VolumeReader
@@ -44,6 +51,13 @@ type Executor struct {
 	UI       UI
 	Generate SecretGenerator
 	Now      func() time.Time
+
+	// Recheck runs immediately before a format step, after the header
+	// pre-check and before the intent record is written: it gathers the
+	// blank/in-use/system-disk facts again and returns an error (a
+	// *plan.Refusal) unless they are unchanged (design §5.6). Nothing has
+	// been written when it refuses.
+	Recheck func(ctx context.Context) error
 }
 
 // Outcome classifies how a run ended (maps to exit codes, design §6).

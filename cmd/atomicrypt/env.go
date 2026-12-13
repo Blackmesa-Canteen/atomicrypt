@@ -12,6 +12,7 @@ import (
 
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/execute"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/plan"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/probe"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/ui"
 )
 
@@ -30,6 +31,9 @@ type hooks struct {
 	skipBinary     bool // skip the writable-binary warning
 	stateDir       string
 	etcDir         string // stands in for /etc (crypttab, fstab, cryptsetup-keys.d)
+	// fakeDisk describes a regular image file that lsblk does not know, so
+	// datadisk create can run on it (integration builds only; nil else).
+	fakeDisk func(path string) (probe.BlockDev, bool)
 }
 
 // paths are the state and config files; stateDir and etcDir redirect them

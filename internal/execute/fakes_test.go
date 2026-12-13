@@ -94,6 +94,9 @@ type fakeDisk struct {
 	// enrolled, so their policy hashes differ from a new enrollment's and
 	// systemd-cryptenroll replaces none of them.
 	pcrDrift bool
+	// blank: the device has no LUKS header (read returns ErrNoHeader)
+	// until luksFormat creates one with password slot 0.
+	blank bool
 }
 
 func newDisk(t *testing.T, specs ...sspec) *fakeDisk {
@@ -164,6 +167,9 @@ func (d *fakeDisk) volume() *luks.Volume {
 func (d *fakeDisk) read(ctx context.Context, dev string) (*luks.Volume, error) {
 	if dev != d.dev {
 		return nil, fmt.Errorf("no such device %s", dev)
+	}
+	if d.blank {
+		return nil, ErrNoHeader
 	}
 	return d.volume(), nil
 }
@@ -285,6 +291,17 @@ func (d *fakeDisk) apply(c runner.Cmd) int {
 	switch c.Path {
 	case runner.Cryptsetup:
 		switch a[0] {
+		case "luksFormat":
+			typed := slices.Contains(a, "--verify-passphrase") && c.Stdin == runner.StdinTTY && c.Secret == nil
+			generated := slices.Contains(a, "/dev/fd/3") && len(c.Secret) > 0
+			if !typed && !generated {
+				return 1
+			}
+			d.blank = false
+			d.uuid = "f0f0f0f0-1111-2222-3333-444455556666"
+			d.slots, d.tokens, d.keyfiles = map[luks.SlotID]bool{0: true}, map[int]luks.Token{}, map[luks.SlotID]string{}
+			d.fp = map[luks.SlotID]string{0: fmt.Sprintf("slot-0-gen-%d", len(d.calls))}
+			return 0
 		case "luksAddKey":
 			if slices.Contains(a, "--key-file") {
 				d.t.Errorf("luksAddKey authorized by a key file: %q", a)

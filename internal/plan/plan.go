@@ -66,6 +66,7 @@ func (PassphraseChange) isRequest()   {}
 func (RecoveryAdd) isRequest()        {}
 func (TPMEnroll) isRequest()          {}
 func (DataDiskAutoUnlock) isRequest() {}
+func (DataDiskCreate) isRequest()     {}
 
 // Action names a step type.
 type Action string
@@ -82,6 +83,7 @@ const (
 	ActWipeSlots      Action = "wipe-slots"      // systemd-cryptenroll --wipe-slot
 	ActAddKeyfile     Action = "add-keyfile"     // luksAddKey ... DEV KEYFILE (v0.2)
 	ActVerifyKeyfile  Action = "verify-keyfile"  // --test-passphrase --key-file KEYFILE --key-slot (v0.2)
+	ActFormat         Action = "format"          // luksFormat on a blank device (v0.3); never rolled back
 )
 
 // Placeholders that may appear in Step.Cmd.Args. The executor substitutes them
@@ -160,19 +162,30 @@ type Step struct {
 
 // Plan is an ordered list of steps plus everything the user must be told.
 type Plan struct {
-	Op      string // "passphrase-change", "recovery-add", "tpm-enroll", "tpm-change-pin", "datadisk-auto-unlock"
-	Device  string
-	UUID    string
-	Steps   []Step
-	Before  luks.Volume
-	After   luks.Volume // simulated end state; slots/tokens whose ID is only known at run time get placeholder IDs >= PlaceholderBase
-	Proves  []string    // what the plan proves, in user language
-	NotProv []string    // what it does NOT prove (e.g. next-boot PCR match)
-	Warns   []string
+	Op     string // "passphrase-change", "recovery-add", "tpm-enroll", "tpm-change-pin", "datadisk-auto-unlock", "datadisk-create"
+	Device string
+	UUID   string // "" for a datadisk-create plan: the header does not exist yet
+	Steps  []Step
+	Before luks.Volume
+
+	// BlankBefore: the device has no LUKS header before the first step;
+	// Before is empty (no UUID, no slots, no tokens). Only a datadisk-create
+	// plan may set it, and Check then requires its first command to be the
+	// format step (design §5.6). The executor accepts "no LUKS header" from
+	// the volume reader only for such a plan.
+	BlankBefore bool
+	After       luks.Volume // simulated end state; slots/tokens whose ID is only known at run time get placeholder IDs >= PlaceholderBase
+	Proves      []string    // what the plan proves, in user language
+	NotProv     []string    // what it does NOT prove (e.g. next-boot PCR match)
+	Warns       []string
 
 	// DataDisk describes the file changes of a datadisk-auto-unlock plan,
 	// which the CLI makes around the executor's steps (nil for other ops).
 	DataDisk *DataDisk
+
+	// Create describes the target of a datadisk-create plan (nil for
+	// other ops).
+	Create *Create
 }
 
 // DataDisk is what a datadisk-auto-unlock plan does outside the LUKS header

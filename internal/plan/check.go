@@ -29,6 +29,9 @@ func Simulate(p *Plan) (luks.Volume, error) {
 	if p.Device == "" || p.Device != p.Before.Device {
 		return luks.Volume{}, fmt.Errorf("plan device %q does not match volume device %q", p.Device, p.Before.Device)
 	}
+	if err := checkBlank(p); err != nil {
+		return luks.Volume{}, err
+	}
 	s := newSim(&p.Before)
 	for i := range p.Steps {
 		if err := s.step(p, &p.Steps[i]); err != nil {
@@ -71,6 +74,7 @@ type sim struct {
 	keyfileOf   map[string]string
 	keyfileSlot map[luks.SlotID]bool
 	generated   bool
+	formatted   bool
 	pnr         bool
 	tpmTries    int
 	nextSlot    luks.SlotID
@@ -229,6 +233,10 @@ func (s *sim) step(p *Plan, st *Step) error {
 		if err := s.checkAddKeyfile(p, st, args); err != nil {
 			return err
 		}
+	case ActFormat:
+		if err := s.checkFormat(p, st, args); err != nil {
+			return err
+		}
 	case ActAddPassphrase, ActEnrollRecovery, ActEnrollTPM2:
 		want := map[Action]luks.SlotKind{ActAddPassphrase: luks.KindPassword,
 			ActEnrollRecovery: luks.KindRecovery, ActEnrollTPM2: luks.KindTPM2}[st.Action]
@@ -316,8 +324,10 @@ func (s *sim) step(p *Plan, st *Step) error {
 				return err
 			}
 		}
-		if err := s.checkRollback(p, st); err != nil {
-			return fmt.Errorf("rollback: %w", err)
+		if st.Action != ActFormat { // format has no rollback (checkFormat)
+			if err := s.checkRollback(p, st); err != nil {
+				return fmt.Errorf("rollback: %w", err)
+			}
 		}
 	}
 	if st.PointOfNoReturn {
@@ -359,6 +369,72 @@ func (s *sim) checkCmd(p *Plan, st *Step) error {
 	if st.UsesSecret && !s.generated {
 		return errors.New("uses the generated secret before it is generated")
 	}
+	return nil
+}
+
+// checkBlank enforces the fence around plans that start without a LUKS
+// header (design §5.6): only a datadisk-create plan may, its Before is
+// empty, and the first command it runs is the format step.
+func checkBlank(p *Plan) error {
+	if !p.BlankBefore {
+		if p.Op == OpCreate {
+			return fmt.Errorf("a %s plan must start from a blank device", OpCreate)
+		}
+		return nil
+	}
+	if p.Op != OpCreate {
+		return fmt.Errorf("only a %s plan may start without a LUKS header, not %q", OpCreate, p.Op)
+	}
+	b := p.Before
+	if b.UUID != "" || p.UUID != "" || len(b.Slots) > 0 || len(b.Tokens) > 0 {
+		return errors.New("a device without a LUKS header has no UUID, slots or tokens")
+	}
+	for _, st := range p.Steps {
+		if st.Action == ActGenerateSecret {
+			continue
+		}
+		if st.Action != ActFormat {
+			return fmt.Errorf("the first command on a device without a LUKS header must be format, not %s", st.Action)
+		}
+		return nil
+	}
+	return errors.New("a plan for a device without a LUKS header needs a format step")
+}
+
+// checkFormat checks the format step (design §7.5 "format"): once, on the
+// blank device, the exact argv of one of the two variants on the TTY,
+// adding exactly password slot 0, the point of no return without a
+// rollback (I7: nothing can undo luksFormat; the intent record is written
+// first). Its new slot is verified by a later step (I3).
+func (s *sim) checkFormat(p *Plan, st *Step, args []string) error {
+	e := st.Expect
+	switch {
+	case !p.BlankBefore:
+		return errors.New("format is only allowed on a device without a LUKS header (BlankBefore)")
+	case s.formatted || len(s.slots) > 0 || len(s.tokens) > 0:
+		return errors.New("format must run exactly once, on the blank device")
+	case len(e.Added) != 1 || e.Added[0] != luks.KindPassword || !slices.Equal(e.AddedIDs, []luks.SlotID{0}) ||
+		len(e.Removed)+len(e.RemovedNew)+len(e.MayRemove) > 0:
+		return errors.New("format must add exactly password slot 0 and remove nothing")
+	case st.Rollback != nil:
+		return errors.New("I7: format cannot be undone; it must not have a rollback")
+	case !st.PointOfNoReturn:
+		return errors.New("I7: format must be the point of no return")
+	case st.ProvesHuman:
+		return errors.New("I4: format proves nothing; the verify step proves the new passphrase")
+	case st.Attempts != 1:
+		return errors.New("format runs exactly once")
+	case st.Cmd.Stdin != runner.StdinTTY:
+		return errors.New("format must run on the TTY")
+	}
+	want := argsFormatTyped(p.Device)
+	if st.UsesSecret {
+		want = argsFormatGenerated(p.Device)
+	}
+	if !slices.Equal(args, want) {
+		return fmt.Errorf("format argv must be %q, got %q", want, args)
+	}
+	s.formatted = true
 	return nil
 }
 

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -186,7 +187,8 @@ func TestHooksDisabledInNormalBuild(t *testing.T) {
 		t.Fatal("test hooks are compiled in; run without -tags integration")
 	}
 	t.Setenv("ATOMICRYPT_TEST_STATEDIR", t.TempDir())
-	if h := loadHooks(); h != (hooks{}) {
+	// DeepEqual: a func field equals only nil, so the image-disk hook must be absent too.
+	if h := loadHooks(); !reflect.DeepEqual(h, hooks{}) || h.fakeDisk != nil {
 		t.Fatalf("hooks active: %+v", h)
 	}
 	if p := (hooks{}).paths(); p.lock != "/run/atomicrypt.lock" || p.journal != execute.DefaultJournalPath || p.audit != "/var/log/atomicrypt.log" ||

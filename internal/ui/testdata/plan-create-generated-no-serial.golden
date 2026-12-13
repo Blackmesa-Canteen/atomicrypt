@@ -1,0 +1,43 @@
+
+Plan: datadisk-create on /dev/disk/by-id/ata-Samsung_SSD_870_S4EV
+
+Device to format (everything on it is overwritten):
+  path:         /dev/disk/by-id/ata-Samsung_SSD_870_S4EV
+                (/dev/sdb)
+  kernel name:  sdb (disk)
+  model:        Samsung SSD 870
+  serial:       (none reported)
+  size:         500107862016 bytes (465.8 GiB)
+  by-id:        ata-Samsung_SSD_870_S4EV, wwn-0x5002538e
+  checked:      no partition table, file system or other signature (lsblk, wipefs, blkid); nothing on its disk is mounted, held or swapped; not in crypttab or fstab
+
+Key slots before: none (no LUKS header: the device is blank)
+
+Key slots after (expected):
+  SLOT  KIND      TOKEN  PIN/FORMAT  PCRS  BEFORE
+  0     password  -      -           -     NEW
+
+Steps:
+  1. generate a passphrase, show it once and have you type it back
+  2. format /dev/disk/by-id/ata-Samsung_SSD_870_S4EV as LUKS2 with the generated passphrase in slot 0
+       $ /usr/sbin/cryptsetup luksFormat -q --type luks2 /dev/disk/by-id/ata-Samsung_SSD_870_S4EV /dev/fd/3
+       the generated secret is passed on file descriptor 3 and never shown in this plan
+       *** POINT OF NO RETURN: formatting cannot be undone; there is no rollback. ***
+  3. verify the new passphrase by typing it (slot 0)
+       $ /usr/sbin/cryptsetup open --test-passphrase --disable-external-tokens --tries=1 --key-slot 0 /dev/disk/by-id/ata-Samsung_SSD_870_S4EV
+       prompt: the NEW generated passphrase, typed exactly as shown (words: single spaces between words; letters: letters only, no spaces)
+       up to 3 attempts
+
+This plan proves:
+  - lsblk, wipefs and blkid found no partition table, file system or other signature on /dev/disk/by-id/ata-Samsung_SSD_870_S4EV, and nothing on its disk is in use
+  - the new passphrase opens slot 0 when typed by hand
+
+This plan does NOT prove:
+  - that /dev/disk/by-id/ata-Samsung_SSD_870_S4EV holds nothing you need: data without a recognizable header looks blank to these tools
+  - that /dev/disk/by-id/ata-Samsung_SSD_870_S4EV is the disk you mean: compare its serial number and size with the disk itself
+
+Warnings:
+  - formatting overwrites the start of /dev/disk/by-id/ata-Samsung_SSD_870_S4EV; it cannot be undone (no rollback)
+
+After you confirm the plan you must type the size in bytes of /dev/disk/by-id/ata-Samsung_SSD_870_S4EV; --yes does not skip this.
+

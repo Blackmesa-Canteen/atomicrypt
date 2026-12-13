@@ -29,8 +29,9 @@ records and explains them.
 5. **Verifiable releases.** Reproducible, signed, with build provenance.
 
 ### Non-goals
-- Creating/destroying encryption (`luksFormat`, `reencrypt`, header restore,
-  wiping). Permanently out of scope without a separate approved design.
+- Destroying or converting encryption (`reencrypt`, header restore, wiping),
+  and formatting anything that is not provably blank. The only creation path
+  is `datadisk create` on a blank, non-system disk (§5.6).
 - FIDO2 / PKCS#11 enrollment (detected and preserved only).
 - systemd-pcrlock, signed PCR policies, UKIs (detected; refused).
 - Fleet management / key escrow (cf. luksmith for Ubuntu fleets).
@@ -43,7 +44,7 @@ records and explains them.
 |---|---|---|
 | **v0.1** | `status [--json]`, `passphrase change [--generate]`, `recovery add`, `tpm enroll`, `tpm change-pin`, `resume [--clear]` | CLI with guided huh prompts; accessible line mode |
 | v0.2 | `datadisk auto-unlock` (§5.5); full-screen dashboard (§6.1) | CLI + TUI |
-| v0.3 | `datadisk create`: format an empty, non-system disk as LUKS2, then `auto-unlock`. Needs its own approved design first (§1 non-goal); planned guards: refuse any partition table, filesystem or signature, the system disk and anything mounted or in use; typed confirmation of the disk's serial and size | CLI + TUI |
+| v0.3 | `datadisk create DEVICE`: LUKS2 on a provably blank, non-system disk (§5.6) | CLI |
 | later | translations (zh-CN first), COPR / Fedora package, Universal Blue `ujust` recipe | — |
 
 Single-maintainer rule: a release ships only when its release-gate tests (§8.2)
@@ -332,6 +333,70 @@ Not in v0.2: formatting disks, editing fstab, migrating GNOME Disks'
 `/etc/luks-keys` or KDE/KWallet setups (a KWallet-remembered passphrase keeps
 working), undo command.
 
+### 5.6 `datadisk create DEVICE` (v0.3)
+
+One job: put LUKS2 on a disk or partition that is **provably blank**, set its
+first passphrase, and prove that passphrase. It is the only command that
+destroys data, so it is built to refuse rather than to guess. No filesystem
+is created and auto-unlock is not chained: the run ends by printing the next
+commands (`cryptsetup open`, `mkfs`, `atomicrypt datadisk auto-unlock`).
+
+**Device.** `DEVICE` is required (positional; the global `--device` is
+refused for this command). No picker, no default, not offered in the
+dashboard.
+
+**Refusals (precondition), all checked at plan time and again immediately
+before formatting (same `dev_t`, same answers):**
+- not a block device; not reported by lsblk as `disk` or `part`; read-only;
+  smaller than 64 MiB;
+- **not blank:** any signature reported by `wipefs --no-act --json DEV` or
+  `blkid --probe DEV` (partition table, filesystem, swap, RAID/LVM member,
+  LUKS), or lsblk `FSTYPE`/`PTTYPE` set, or any child partition;
+- **in use:** any holder (`/sys/class/block/<dev>/holders`), any mountpoint,
+  or an active swap on the device;
+- **on the system disk:** the top-level disk that contains `DEVICE` (lsblk
+  parent chain) has any mounted, swapped, held or LUKS-active descendant, or
+  holds the root LUKS UUID from the kernel cmdline. This refuses blank
+  partitions on the system disk too; that case is out of scope;
+- referenced by `/etc/crypttab` or `/etc/fstab` (any line that resolves to
+  the same block device), or the crypttab file cannot be parsed.
+
+**Confirmation.** The plan shows path, kernel name, model, serial, size in
+bytes and human units, and `/dev/disk/by-id` names. After the normal plan
+confirmation the user must type the disk's **serial number**, or the **size
+in bytes** when the disk reports no serial (virtual disks). Three wrong
+tries → abort, nothing changed. `--yes` and `--dry-run` never skip this
+(`--dry-run` stops before it).
+
+**Passphrase.** Typed by default (cryptsetup asks twice); `--generate` /
+`--generate=letters` as in §5.2 (shown, typed back before anything is
+written, passed on fd 3). Keymap checks as for `passphrase change` (I5).
+
+**Steps.**
+1. `format` — `cryptsetup luksFormat -q --type luks2 --verify-passphrase DEV`
+   (typed) or `cryptsetup luksFormat -q --type luks2 DEV /dev/fd/3`
+   (generated). `-q` skips cryptsetup's own "YES" prompt only; atomicrypt's
+   typed serial/size confirmation replaces it. **Point of no return**: no
+   rollback exists. Intent record written first.
+2. `verify` — `cryptsetup open --test-passphrase --disable-external-tokens
+   --tries=1 --key-slot 0 DEV`, typed (I4: proves the human slot). Up to 3
+   attempts. If it never succeeds the run ends interrupted (exit 4) with the
+   advice to run `create` again after `wipefs -a DEV` — the disk held no
+   data, so re-formatting loses nothing.
+
+Executor fence for `format`: the "before" state is "no LUKS header"; the
+expected post-state is a LUKS2 header with exactly one password slot (0) and
+no tokens. The volume reader must therefore accept a device without a header
+for this op only.
+
+**Interrupted runs.** A power loss during `format` can leave a partial
+header. `status` shows the intent record; `resume` explains that the disk
+must be wiped (`wipefs -a DEV`, after checking it is the right disk) and
+`create` run again. atomicrypt never wipes anything itself.
+
+**Not in v0.3:** filesystems, partitioning, wiping, choosing cipher/PBKDF
+options, chaining auto-unlock, dashboard integration, LUKS1.
+
 ## 6. User experience
 
 - Guided flow (v0.1, huh prompts): status summary → choose action → Plan →
@@ -436,6 +501,8 @@ the intent record kept.
 | wipe | `systemd-cryptenroll --wipe-slot=A[,B] DEV` | /dev/null |
 | recovery | `systemd-cryptenroll --recovery-key DEV` | TTY (key shown by systemd) |
 | add keyfile (v0.2) | `cryptsetup luksAddKey --disable-external-tokens --new-key-slot NEW DEV PATH` | TTY: an existing passphrase or recovery key (no `--key-slot`: any human slot may authorize; nothing is removed) |
+| format (v0.3) | `cryptsetup luksFormat -q --type luks2 --verify-passphrase DEV` / `cryptsetup luksFormat -q --type luks2 DEV /dev/fd/3` | TTY: new passphrase ×2 / fd 3: generated secret |
+| blank check (v0.3) | `wipefs --no-act --json DEV`; `blkid --probe DEV` (exit 2 = nothing found) | — |
 | keyfile verify (v0.2) | `cryptsetup open --test-passphrase --disable-external-tokens --tries=1 --key-file PATH --key-slot NEW DEV` | — |
 
 `--tpm2-pcrlock=` and `--tpm2-public-key=` (empty) disable systemd's automatic
