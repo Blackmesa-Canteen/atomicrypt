@@ -11,14 +11,15 @@ import (
 func TestDocumentedFlags(t *testing.T) {
 	root := (&app{}).rootCommand()
 	want := map[string][]string{
-		"":                  {"device", "dry-run", "yes", "accessible"},
-		"status":            {"json"},
-		"passphrase change": {"generate", "slot", "keymap-confirmed"},
-		"recovery add":      {"replace"},
-		"tpm enroll":        {"pcrs", "pin-mode", "expert"},
-		"tpm change-pin":    {},
-		"resume":            {"clear"},
-		"version":           {},
+		"":                     {"device", "dry-run", "yes", "accessible"},
+		"status":               {"json"},
+		"passphrase change":    {"generate", "slot", "keymap-confirmed"},
+		"recovery add":         {"replace"},
+		"tpm enroll":           {"pcrs", "pin-mode", "expert"},
+		"tpm change-pin":       {},
+		"datadisk auto-unlock": {},
+		"resume":               {"clear"},
+		"version":              {},
 	}
 	for path, flags := range want {
 		cmd := root

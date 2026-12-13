@@ -13,7 +13,9 @@ import (
 
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/luks"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/plan"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/probe"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/runner"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/sysconf"
 )
 
 type flow struct {
@@ -34,6 +36,20 @@ var flows = []flow{
 	{"tpm first", []sspec{pw(0), rec(2)}, plan.TPMEnroll{}, false},
 	{"tpm re-enroll", []sspec{tpm(0, 0, 7, 14), pw(1), fido(2)}, plan.TPMEnroll{}, true},
 	{"tpm change pin", []sspec{pw(0), tpm(1, 7), tpm(3, 7)}, plan.TPMEnroll{ChangePIN: true}, true},
+	{"datadisk auto-unlock", []sspec{pw(0), rec(1), tpm(3, 7)}, ddReq(), false},
+}
+
+const ddKeyfile = "/etc/cryptsetup-keys.d/data.key"
+
+// ddReq is a case-A data-disk request for the fake disk.
+func ddReq() plan.DataDiskAutoUnlock {
+	return plan.DataDiskAutoUnlock{
+		Disk:         probe.LUKSDevice{Path: testDev, UUID: testUUID, Version: 2},
+		Crypttab:     sysconf.Decision{Case: sysconf.CaseA, Name: "data"},
+		CrypttabPath: "/etc/crypttab",
+		KeysDir:      "/etc/cryptsetup-keys.d",
+		Date:         "2026-12-13",
+	}
 }
 
 func setup(t *testing.T, f flow) (*env, *plan.Plan) {
@@ -510,7 +526,10 @@ func TestRunRetries(t *testing.T) {
 		requireUnchanged(t, p, e.disk)
 	})
 	t.Run("tpm verify at most 2 (I9)", func(t *testing.T) {
-		for _, f := range flows[4:] {
+		for _, f := range flows {
+			if _, ok := f.req.(plan.TPMEnroll); !ok {
+				continue
+			}
 			e, p := setup(t, f)
 			e.disk.verifyFails = 99
 			if res := e.ex.Run(context.Background(), p); res.Outcome != Failed {
@@ -881,4 +900,74 @@ func TestFakeDiskTokenOnlyRequiresNewToken(t *testing.T) {
 	if verify(1) != 0 {
 		t.Fatal("token enrolled in this run rejected")
 	}
+}
+
+// TestRunDataDisk covers the data-disk plan's failure paths explicitly: a
+// failed luksAddKey changes nothing; a failed key-file verification rolls
+// the new slot back; an interruption keeps an intent record whose revert
+// names both the slot and the key file, and whose finish adds the crypttab
+// line.
+func TestRunDataDisk(t *testing.T) {
+	setupDD := func(t *testing.T) (*env, *plan.Plan) {
+		d := newDisk(t, pw(0), tpm(1, 7))
+		return newEnv(t, d), build(t, ddReq(), d)
+	}
+	t.Run("add fails", func(t *testing.T) {
+		e, p := setupDD(t)
+		e.disk.fail[0] = true
+		res := e.ex.Run(context.Background(), p)
+		if res.Outcome != Failed || len(e.disk.calls) != 1 || e.j.cur != nil {
+			t.Fatalf("outcome %v calls %d journal %+v", res.Outcome, len(e.disk.calls), e.j.cur)
+		}
+		requireUnchanged(t, p, e.disk)
+	})
+	t.Run("verify fails", func(t *testing.T) {
+		e, p := setupDD(t)
+		e.disk.verifyFails = 1
+		res := e.ex.Run(context.Background(), p)
+		if res.Outcome != Failed || e.j.cur != nil {
+			t.Fatalf("outcome %v: %v", res.Outcome, res.Err)
+		}
+		if got, want := e.disk.argv(2), runner.Cryptsetup+" luksKillSlot -q "+testDev+" 2"; got != want {
+			t.Fatalf("rollback %q, want %q", got, want)
+		}
+		requireUnchanged(t, p, e.disk)
+	})
+	t.Run("interrupted", func(t *testing.T) {
+		e, p := setupDD(t)
+		e.disk.verifyFails = 1
+		e.disk.fail[2] = true // the rollback fails too
+		res := e.ex.Run(context.Background(), p)
+		if res.Outcome != Interrupted {
+			t.Fatalf("outcome %v: %v", res.Outcome, res.Err)
+		}
+		in := e.j.cur
+		if in == nil || in.Op != "datadisk-auto-unlock" {
+			t.Fatalf("intent %+v", in)
+		}
+		for _, want := range []string{runner.Cryptsetup + " luksKillSlot -q " + testDev + " 2", "rm -f -- " + ddKeyfile} {
+			if !strings.Contains(in.RevertCmd, want) {
+				t.Errorf("revert %q lacks %q", in.RevertCmd, want)
+			}
+		}
+		for _, want := range []string{"--key-file " + ddKeyfile, "printf '%s\\n' '# atomicrypt 2026-12-13: key in " + ddKeyfile + "' 'data UUID=" + testUUID + " none nofail,headless=true' >> /etc/crypttab"} {
+			if !strings.Contains(in.FinishCmd, want) {
+				t.Errorf("finish %q lacks %q", in.FinishCmd, want)
+			}
+		}
+		if got := kinds(e.disk.volume()); got[2] != luks.KindPassword {
+			t.Errorf("state %v: the slot must be kept after a failed rollback", got)
+		}
+	})
+	t.Run("intent before add names the key file", func(t *testing.T) {
+		e, p := setupDD(t)
+		e.disk.applyFail[0] = true
+		res := e.ex.Run(context.Background(), p)
+		if res.Outcome != Interrupted || e.j.writes[0].StepID != "add-keyfile" {
+			t.Fatalf("outcome %v writes %+v", res.Outcome, e.j.writes)
+		}
+		if r := e.j.writes[0].RevertCmd; !strings.HasPrefix(r, "if step add-keyfile completed: ") || !strings.HasSuffix(r, "; in any case: rm -f -- "+ddKeyfile) {
+			t.Errorf("revert %q", r)
+		}
+	})
 }

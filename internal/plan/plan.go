@@ -9,7 +9,9 @@ import (
 	"fmt"
 
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/luks"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/probe"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/runner"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/sysconf"
 )
 
 // Request is one of the request types below.
@@ -40,9 +42,30 @@ type TPMEnroll struct {
 	Expert    bool // allow PCRs outside the allowlist (never PCR 7 without SB)
 }
 
-func (PassphraseChange) isRequest() {}
-func (RecoveryAdd) isRequest()      {}
-func (TPMEnroll) isRequest()        {}
+// DataDiskAutoUnlock adds a key-file slot to a non-system LUKS2 disk so it
+// unlocks at boot without typing (design §5.5). The CLI gathers every fact
+// (all I/O); the planner only decides.
+type DataDiskAutoUnlock struct {
+	Disk probe.LUKSDevice // the target as probe (or the CLI) identified it
+	// DuplicateUUID: another LUKS device has the same UUID, so a crypttab
+	// UUID= line could unlock either.
+	DuplicateUUID bool
+
+	Crypttab     sysconf.Decision // classification of the current crypttab
+	CrypttabPath string           // "/etc/crypttab"
+
+	KeysDir        string // "/etc/cryptsetup-keys.d"
+	KeysDirExists  bool
+	KeysDirProblem string // non-empty: the directory exists but is unsafe
+	KeyfileExists  bool   // something already exists at the key file path
+
+	Date string // YYYY-MM-DD for the comment above an appended crypttab line
+}
+
+func (PassphraseChange) isRequest()   {}
+func (RecoveryAdd) isRequest()        {}
+func (TPMEnroll) isRequest()          {}
+func (DataDiskAutoUnlock) isRequest() {}
 
 // Action names a step type.
 type Action string
@@ -57,6 +80,8 @@ const (
 	ActVerifyTPM2     Action = "verify-tpm2"     // --test-passphrase --token-only
 	ActEnrollRecovery Action = "enroll-recovery" // systemd-cryptenroll --recovery-key
 	ActWipeSlots      Action = "wipe-slots"      // systemd-cryptenroll --wipe-slot
+	ActAddKeyfile     Action = "add-keyfile"     // luksAddKey ... DEV KEYFILE (v0.2)
+	ActVerifyKeyfile  Action = "verify-keyfile"  // --test-passphrase --key-file KEYFILE --key-slot (v0.2)
 )
 
 // Placeholders that may appear in Step.Cmd.Args. The executor substitutes them
@@ -135,7 +160,7 @@ type Step struct {
 
 // Plan is an ordered list of steps plus everything the user must be told.
 type Plan struct {
-	Op      string // "passphrase-change", "recovery-add", "tpm-enroll", "tpm-change-pin"
+	Op      string // "passphrase-change", "recovery-add", "tpm-enroll", "tpm-change-pin", "datadisk-auto-unlock"
 	Device  string
 	UUID    string
 	Steps   []Step
@@ -144,6 +169,26 @@ type Plan struct {
 	Proves  []string    // what the plan proves, in user language
 	NotProv []string    // what it does NOT prove (e.g. next-boot PCR match)
 	Warns   []string
+
+	// DataDisk describes the file changes of a datadisk-auto-unlock plan,
+	// which the CLI makes around the executor's steps (nil for other ops).
+	DataDisk *DataDisk
+}
+
+// DataDisk is what a datadisk-auto-unlock plan does outside the LUKS header
+// (design §5.5): the key file is written before the first step and deleted
+// again if the steps fail or are rolled back; in case A, Append is added to
+// the crypttab after the last step succeeded. /etc/fstab is never edited.
+type DataDisk struct {
+	Name          string      // crypttab / mapper name
+	Slot          luks.SlotID // the new key-file slot
+	Keyfile       string      // key file path
+	KeysDir       string      // its directory
+	CreateKeysDir bool        // the directory is created (KeysDirMode)
+	Crypttab      string      // crypttab path
+	Case          sysconf.Case
+	Append        string // case A: the lines appended; "" = crypttab unchanged
+	MatchLine     int    // case B: the number of the existing line
 }
 
 // Refusal is returned when a request violates a safety invariant or a

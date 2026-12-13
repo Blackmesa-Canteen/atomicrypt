@@ -42,8 +42,7 @@ records and explains them.
 | Release | Commands | Interface |
 |---|---|---|
 | **v0.1** | `status [--json]`, `passphrase change [--generate]`, `recovery add`, `tpm enroll`, `tpm change-pin` | CLI with guided huh prompts; accessible line mode |
-| v0.2 | `datadisk setup`, `datadisk migrate`, `tpm remove`, `resume` polish | same |
-| v0.3 | full-screen TUI dashboard (Bubble Tea) over the same engine | TUI |
+| v0.2 | `datadisk auto-unlock` (§5.5); full-screen dashboard (§6.1) | CLI + TUI |
 | later | translations (zh-CN first), COPR / Fedora package, Universal Blue `ujust` recipe | — |
 
 Single-maintainer rule: a release ships only when its release-gate tests (§8.2)
@@ -127,10 +126,10 @@ PIN attempts per run. Before PIN steps, read `TPM2_PT_LOCKOUT_COUNTER` and
 `TPM2_PT_MAX_AUTH_FAIL` (via `tpm2_getcap` when present) and refuse when fewer
 than 3 attempts remain or the TPM is locked out.
 
-**I10 — Transactional config edits (v0.2).** `/etc/crypttab` and `/etc/fstab`:
-parse → modify → validate (`findmnt --verify --tab-file <tmp>`, generator dry
-run) → temp + fsync + rename, timestamped backup, `restorecon`. Data-disk
-entries always have `nofail` in both files.
+**I10 — Transactional config edits (v0.2).** Only `/etc/crypttab` is edited,
+and only by appending (§5.5): re-read and compare with the plan → timestamped
+backup → temp + fsync + rename + fsync dir → `restorecon`. New data-disk
+lines always have `nofail`. `/etc/fstab` is never edited.
 
 **I11 — Environment.** Refuse inside containers (toolbox, distrobox, podman)
 with a `host-spawn` hint. Require root. Run tools by absolute path; environment
@@ -259,38 +258,73 @@ The plan states plainly what the verify step does **not** prove: that PCRs will
 match at the next boot. Allowlisted PCRs make that likely; the first reboot is
 the real test, and the passphrase prompt is the fallback.
 
-### 5.5 `datadisk setup <dev>` (v0.2)
-1. Prove a human slot on the data disk (typed).
-2. Write 64 random bytes to `/etc/cryptsetup-keys.d/<name>.key` (root, 0400,
-   dir 0700, temp+fsync+rename, `restorecon`).
-3. `luksAddKey` with that file as the new key → verify with
-   `cryptsetup open --test-passphrase --tries=1 --key-file <exact path>
-   --key-slot NEW`.
-4. crypttab: `<name> UUID=<uuid> /etc/cryptsetup-keys.d/<name>.key
-   luks,nofail,headless=true` (`headless` prevents a boot-time password prompt
-   on the data disk, where a user might type the root secret).
-5. Optional fstab: `/dev/mapper/<name> PATH <fs> nofail,x-systemd.device-timeout=10s`;
-   the empty mountpoint is made immutable so nothing writes into it when the
-   disk is missing.
-6. Proof: generator dry run; if the device is currently **inactive**, start
-   `systemd-cryptsetup@<name>.service` and mount. If it is already active, the
-   unit start proves nothing and is not used as evidence.
+### 5.5 `datadisk auto-unlock [DEVICE]` (v0.2)
 
-`<name>` keeps the existing mapper name when the disk is already in use, so
-existing mounts and fstab lines keep working.
+One job: make an already encrypted, non-system LUKS2 disk unlock at boot
+without typing, using a keyfile stored on the (encrypted) system disk. The
+existing passphrase slot is never touched, so the disk can always still be
+unlocked by hand. Trade-off stated in every plan: whoever can unlock the
+system disk (including via TPM2) can unlock the data disk.
 
-### 5.6 `datadisk migrate <dev>` (v0.2)
-- **GNOME Disks / udisks** (crypttab key under `/etc/luks-keys/`; the slot is
-  `human + file-backed`): run setup with a new keyfile slot, switch crypttab,
-  verify, then **rotate the exposed passphrase by default** (`passphrase
-  change` on that slot) and delete the plaintext file. The plan states that
-  deletion is cosmetic on SSD/btrfs CoW and that older ostree deployments keep
-  their own `/etc` copy — rotation is what actually revokes it.
-- **KDE Partition Manager** (fstab mounts a mapper with no crypttab entry,
-  KDE bug 463555): add crypttab + keyfile, add `nofail`.
-- **Desktop-session unlock** (udisks after login, maybe KWallet): report and
-  offer setup.
-Old configuration is never removed in the same step that creates the new one.
+**Device.** `DEVICE` (positional) or the global `--device`; both given and
+different → refuse. Neither: the LUKS2 devices that are not the system disk
+(`probe.LUKSDevice.IsRoot` false). One → use it (still shown in the plan and
+confirmed). Several → a picker (path, UUID, mapper name) in rich mode; in
+accessible mode or with `--yes`, refuse and list them.
+
+**Refusals (precondition).** System disk (`IsRoot`); LUKS1; no human slot
+(passphrase or recovery key: `luksAddKey` needs one typed); no free keyslot;
+the keyfile path already exists (hint: the `rm` command, after checking it);
+`/etc/cryptsetup-keys.d` exists but is not a root-owned directory without
+group/other write; any crypttab situation not listed below.
+
+**Name.** The crypttab name of an existing matching line, else the active
+mapper name, else `luks-<UUID>`. If an existing line's name and the active
+mapper name differ → refuse. Names must match `^[A-Za-z0-9._-]+$` and not be
+`.` or `..`. Keyfile path: `/etc/cryptsetup-keys.d/<name>.key`.
+
+**crypttab — exactly three cases.** A line *matches* the device when its
+second field is `UUID=<uuid>` (case-insensitive) or a path or
+`PARTUUID=`/`LABEL=`/`PARTLABEL=` spec that resolves (via `/dev/disk/by-*`
+symlinks) to the same block device.
+
+| Found | Action |
+|---|---|
+| A. No line matches, and no line uses the name | Append `# atomicrypt <date>: key in /etc/cryptsetup-keys.d/<name>.key` and `<name> UUID=<uuid> none nofail,headless=true` |
+| B. Exactly one line matches; key field absent, `none` or `-`; options only from {`luks`, `discard`, `nofail`, `headless`, `headless=`…, `x-systemd.device-timeout=`…, `timeout=`…} | crypttab unchanged: systemd-cryptsetup loads `/etc/cryptsetup-keys.d/<name>.key` automatically for such lines (crypttab(5)). Warn if the line has no `nofail` |
+| C. Anything else (key file set, other options such as `noauto` or `tpm2-device=`, several matching lines, a name clash, a line that cannot be parsed) | Refuse; print the relevant lines; change nothing |
+
+`headless=true` stops a boot-time prompt for the data disk (where a user might
+type the system-disk secret) when the key file is missing; `nofail` keeps the
+boot going when the disk is absent.
+
+**Order of operations.**
+1. Plan, render, confirm (as v0.1).
+2. Write the keyfile: 64 bytes from `crypto/rand`, directory created 0700 if
+   missing, file `O_CREAT|O_EXCL` 0400, fsync file and directory,
+   `restorecon` when present. The bytes are zeroed after the write.
+3. Executor (journal, I6 fence, rollback as v0.1):
+   `add-keyfile` → `verify-keyfile`. Rolled back or failed → the keyfile is
+   deleted. Interrupted → the keyfile and the intent record are kept; the
+   record's revert command names both the slot and the file.
+4. Case A only: transactional crypttab append (I10): re-read and require the
+   content seen at plan time, write a backup
+   `/etc/crypttab.atomicrypt-<UTC timestamp>` with the same mode, temp file
+   in `/etc`, fsync, rename, fsync `/etc`, `restorecon`. A new file is 0600.
+   Failure here leaves a proven keyfile slot and an unchanged crypttab —
+   harmless; exit 1 with the line to add by hand and the undo commands.
+5. Print the result, the undo commands (`cryptsetup luksKillSlot DEV N`,
+   `rm` of the keyfile, restoring the backup) and, when no `/etc/fstab` line
+   names `/dev/mapper/<name>`, a suggested fstab line
+   (`/dev/mapper/<name> /MOUNTPOINT auto nofail,x-systemd.device-timeout=10s 0 2`)
+   — fstab is never edited.
+
+What the run proves: the keyfile on disk opens the new slot. What it does not
+prove: the unlock at next boot (release gate).
+
+Not in v0.2: formatting disks, editing fstab, migrating GNOME Disks'
+`/etc/luks-keys` or KDE/KWallet setups (a KWallet-remembered passphrase keeps
+working), undo command, TUI dashboard.
 
 ## 6. User experience
 
@@ -307,6 +341,31 @@ Old configuration is never removed in the same step that creates the new one.
   (no secrets), exit status.
 - English in v0.1; all strings in one package for later translation.
 
+### 6.1 Dashboard (v0.2)
+
+A thin full-screen view over the same engine; it adds no safety logic.
+
+- **Start:** `atomicrypt` with no subcommand, when stdin and stdout are
+  terminals and line mode is not requested. Otherwise (pipe, `--accessible`,
+  `ACCESSIBLE=1`) it prints the help as before. Requires root and the same
+  environment checks as every other command (I11).
+- **Layout:** left, the LUKS volumes (system disk / data disk, active mapper);
+  right, the selected volume's status — the same report as `status`: slots,
+  tokens, TPM, Secure Boot, findings, a pending intent record if any.
+  Keys: arrows/`j` `k` select, `enter` opens the action menu, `r` re-reads,
+  `?` help, `q`/`esc`/`ctrl+c` quit. A narrow terminal stacks the panes.
+- **Actions:** the menu lists only the commands that apply to the selected
+  volume (system disk: passphrase change, passphrase change --generate,
+  recovery add, tpm enroll, tpm change-pin; data disk: passphrase change,
+  passphrase change --generate, datadisk auto-unlock). Choosing one leaves the
+  alternate screen and runs exactly the CLI flow (`mutate`: plan, confirm,
+  external prompts on the raw TTY). After it ends the user presses Enter and
+  the dashboard returns with freshly read state. While an intent record is
+  pending, the menu offers only `resume`.
+- **Read-only until an action is chosen.** The dashboard itself runs only the
+  probes `status` runs.
+- Not in v0.2: mouse, themes, configuration, editing secrets inside the TUI.
+
 ## 7. Architecture
 
 ### 7.1 Technology
@@ -315,9 +374,9 @@ Go, static binary (`CGO_ENABLED=0`).
 | Need | Choice |
 |---|---|
 | Prompts (v0.1) | huh v2 (`charm.land/huh/v2`), accessible mode |
-| TUI (v0.3) | Bubble Tea v2, Bubbles v2, Lip Gloss v2; `tea.ExecProcess` for TTY hand-off |
+| TUI (v0.2) | Bubble Tea v2, Bubbles v2, Lip Gloss v2; `tea.ExecProcess` for TTY hand-off |
 | CLI | `spf13/cobra` |
-| Tests | `testing`, `pgregory.net/rapid`, `rogpeppe/go-internal/testscript`, `charmbracelet/x/exp/teatest/v2` (v0.3) |
+| Tests | `testing`, `pgregory.net/rapid`, `rogpeppe/go-internal/testscript`, `charmbracelet/x/exp/teatest/v2` (v0.2) |
 | System calls | `golang.org/x/sys/unix` (mlockall, prctl, flock) |
 
 No crypto or TPM libraries. TPM facts via `systemd-analyze` and optional
@@ -340,7 +399,7 @@ internal/runner/     exec abstraction: absolute paths, clean env, TTY hand-off,
                      fd-3 secrets; fake runner for tests
 internal/secret/     generators, zeroing, mlock helpers
 internal/sysconf/    crypttab/fstab (v0.2)
-internal/ui/         prompts and plan rendering; tui/ in v0.3
+internal/ui/         prompts and plan rendering; tui/ dashboard (v0.2)
 internal/msg/        user-facing strings
 ```
 
@@ -370,7 +429,8 @@ the intent record kept.
 | TPM verify | `cryptsetup open --test-passphrase --tries=1 --token-only --token-id T DEV` | TTY: PIN |
 | wipe | `systemd-cryptenroll --wipe-slot=A[,B] DEV` | /dev/null |
 | recovery | `systemd-cryptenroll --recovery-key DEV` | TTY (key shown by systemd) |
-| keyfile verify | `cryptsetup open --test-passphrase --tries=1 --key-file PATH --key-slot N DEV` | — |
+| add keyfile (v0.2) | `cryptsetup luksAddKey --disable-external-tokens --new-key-slot NEW DEV PATH` | TTY: an existing passphrase or recovery key (no `--key-slot`: any human slot may authorize; nothing is removed) |
+| keyfile verify (v0.2) | `cryptsetup open --test-passphrase --disable-external-tokens --tries=1 --key-file PATH --key-slot NEW DEV` | — |
 
 `--tpm2-pcrlock=` and `--tpm2-public-key=` (empty) disable systemd's automatic
 use of `pcrlock.json` and signed-policy files (man page, systemd 262).
@@ -398,7 +458,10 @@ use of `pcrlock.json` and signed-policy files (man page, systemd 262).
   passphrase cleanly (or is refused by the planner).
 - PIN entered wrong twice: DA counter rises by exactly 2.
 - Power-off (VM hard reset) during each mutating step → `resume` recovers.
-- v0.2: data disk already active / udisks-mounted during setup and migrate.
+- v0.2: `datadisk auto-unlock` on a data disk without a crypttab line
+  (case A) → reboot → unlocked without a prompt; on a disk with a
+  `none` crypttab line (case B) → reboot → unlocked; then boot with the
+  data disk detached → boot completes (`nofail`).
 
 ## 9. Release and distribution
 
@@ -455,8 +518,8 @@ Stated plainly to users:
 | M2 | `luks`, `probe`, `runner`, `status` | matches prototypes on the VM |
 | M3 | planner, executor, intent journal, `passphrase change`, `recovery add` | property, fault, crash tests green |
 | M4 | `tpm enroll`, `tpm change-pin` | swtpm CI + release gates → **v0.1.0** |
-| M5 | `datadisk setup/migrate`, `tpm remove` → v0.2 | VM gates |
-| M6 | TUI dashboard → v0.3 | teatest goldens |
+| M5 | `datadisk auto-unlock` → v0.2 | VM gates |
+| M6 | TUI dashboard → v0.2 | teatest goldens |
 
 ## 13. Open items (resolve in M1)
 1. ~~Stock Kinoite initramfs: TPM2 token unlock of root without
@@ -478,7 +541,9 @@ Stated plainly to users:
    resolved 2026-12-13: enrollment works unprivileged against swtpm via an
    explicit TCTI; the cryptsetup plugin cannot be pointed at swtpm (see §8.1).
 6. Journal markers for "unlocked by TPM2" vs "passphrase typed".
-7. KDE/Plasma desktop-session unlock storage (KWallet?) for `migrate`.
+7. KDE/Plasma desktop-session unlock storage (KWallet?) — not needed for
+   v0.2: unknown crypttab setups are refused (§5.5 case C), KWallet is not
+   touched.
 8. Reliable desktop-vs-boot keymap comparison on Wayland sessions
    (`localectl`, KDE/GNOME settings).
 9. ~~`--tpm2-argon2id-memory` value format and a sane cap~~ — resolved: bytes

@@ -110,6 +110,20 @@ func argsAddGenerated(dev string, old, nw luks.SlotID) []string {
 		"--key-slot", slotArg(old), "--new-key-slot", slotArg(nw), dev, "/dev/fd/3"}
 }
 
+// argsAddKeyfile (v0.2): no --key-slot, so cryptsetup accepts any existing
+// passphrase or recovery key typed on the TTY; the new key is the positional
+// file (--key-file would mean the EXISTING key, i.e. authorizing with a file).
+func argsAddKeyfile(dev string, nw luks.SlotID, keyfile string) []string {
+	return []string{"luksAddKey", "--disable-external-tokens", "--new-key-slot", slotArg(nw), dev, keyfile}
+}
+
+// argsVerifyKeyfile (v0.2) proves that the file on disk opens exactly the new
+// slot; nothing is typed.
+func argsVerifyKeyfile(dev, keyfile string, slot luks.SlotID) []string {
+	return []string{"open", "--test-passphrase", "--disable-external-tokens", "--tries=1",
+		"--key-file", keyfile, "--key-slot", slotArg(slot), dev}
+}
+
 func argsVerifySlot(dev, slot string) []string {
 	return []string{"open", "--test-passphrase", "--disable-external-tokens", "--tries=1", "--key-slot", slot, dev}
 }

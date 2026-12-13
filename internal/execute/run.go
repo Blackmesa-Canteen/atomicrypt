@@ -41,7 +41,7 @@ func (o Outcome) String() string {
 // mutating reports whether a step changes the header (intent is written first).
 func mutating(a plan.Action) bool {
 	switch a {
-	case plan.ActAddPassphrase, plan.ActKillSlot, plan.ActEnrollTPM2, plan.ActEnrollRecovery, plan.ActWipeSlots:
+	case plan.ActAddPassphrase, plan.ActKillSlot, plan.ActEnrollTPM2, plan.ActEnrollRecovery, plan.ActWipeSlots, plan.ActAddKeyfile:
 		return true
 	}
 	return false
@@ -462,6 +462,10 @@ func (r *run) intent(idx int, stepID string) Intent {
 			finish = append(finish, r.render(c))
 		}
 	}
+	if dd := r.p.DataDisk; dd != nil && dd.Append != "" {
+		// Case A: the crypttab line is only added after the last step.
+		finish = append(finish, "printf '%s\\n' "+shellQuoteLines(dd.Append)+" >> "+shellQuote(dd.Crypttab))
+	}
 	if len(finish) == 0 {
 		in.FinishCmd = "nothing left to do"
 	} else {
@@ -503,6 +507,16 @@ func (r *run) intent(idx int, stepID string) Intent {
 	default:
 		in.RevertCmd = strings.Join(revert, " && ")
 	}
+	if dd := r.p.DataDisk; dd != nil {
+		// The CLI wrote the key file before the first step; reverting the
+		// slot without deleting it would leave a stray secret behind.
+		rm := "rm -f -- " + shellQuote(dd.Keyfile)
+		if len(revert) == 0 {
+			in.RevertCmd = rm
+		} else {
+			in.RevertCmd += "; in any case: " + rm
+		}
+	}
 	return in
 }
 
@@ -518,6 +532,15 @@ func (r *run) render(c runner.Cmd) string {
 		parts = append(parts, shellQuote(a))
 	}
 	return strings.Join(parts, " ")
+}
+
+// shellQuoteLines quotes each line of text as a separate shell word.
+func shellQuoteLines(text string) string {
+	var out []string
+	for _, l := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		out = append(out, shellQuote(l))
+	}
+	return strings.Join(out, " ")
 }
 
 func shellQuote(s string) string {

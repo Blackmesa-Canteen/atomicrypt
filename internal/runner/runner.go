@@ -64,4 +64,5 @@ var (
 	Tpm2Getcap         = "/usr/bin/tpm2_getcap"
 	Lsblk              = "/usr/bin/lsblk"
 	Localectl          = "/usr/bin/localectl"
+	Restorecon         = "/usr/sbin/restorecon"
 )

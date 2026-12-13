@@ -189,7 +189,8 @@ func TestHooksDisabledInNormalBuild(t *testing.T) {
 	if h := loadHooks(); h != (hooks{}) {
 		t.Fatalf("hooks active: %+v", h)
 	}
-	if p := (hooks{}).paths(); p.lock != "/run/atomicrypt.lock" || p.journal != execute.DefaultJournalPath || p.audit != "/var/log/atomicrypt.log" {
+	if p := (hooks{}).paths(); p.lock != "/run/atomicrypt.lock" || p.journal != execute.DefaultJournalPath || p.audit != "/var/log/atomicrypt.log" ||
+		p.crypttab != "/etc/crypttab" || p.fstab != "/etc/fstab" || p.keysDir != "/etc/cryptsetup-keys.d" || !p.relabel {
 		t.Fatalf("paths: %+v", p)
 	}
 }

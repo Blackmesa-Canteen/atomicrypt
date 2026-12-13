@@ -72,7 +72,7 @@ func (a *app) rootCommand() *cobra.Command {
 	f.BoolVar(&a.yes, "yes", false, "skip the plan confirmation (never skips secret prompts or safety checks)")
 	f.BoolVar(&a.accessible, "accessible", false, "plain line mode for screen readers (also ACCESSIBLE=1)")
 
-	root.AddCommand(a.statusCmd(), a.passphraseCmd(), a.recoveryCmd(), a.tpmCmd(), a.resumeCmd(), a.versionCmd())
+	root.AddCommand(a.statusCmd(), a.passphraseCmd(), a.recoveryCmd(), a.tpmCmd(), a.datadiskCmd(), a.resumeCmd(), a.versionCmd())
 	return root
 }
 

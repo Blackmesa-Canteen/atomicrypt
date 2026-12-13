@@ -17,13 +17,14 @@ Safely manage LUKS2 unlock methods (passphrase, recovery key, TPM2+PIN) on Fedor
 - **No home-made crypto.** It only plans, orders and verifies calls to `cryptsetup` and `systemd-cryptenroll`.
 - **Fedora Atomic first.** Aware of ostree deployments, initramfs contents and boot keymaps.
 
-## Features (v0.1)
+## Features
 
 - `status [--json]`: read-only report of volumes, keyslots, TPM, boot integration and findings
 - `passphrase change [--generate]`: rotate the passphrase, optionally with a generated one
 - `recovery add`: add a recovery key and prove it was recorded correctly
 - `tpm enroll`: enroll TPM2+PIN
 - `tpm change-pin`: change the TPM2 PIN
+- `datadisk auto-unlock [DEVICE]`: unlock an encrypted data disk (never the system disk) at boot with a key file kept on the encrypted system disk; the passphrase keeps working, and `/etc/crypttab` is only appended to, never rewritten
 
 ## Install
 
@@ -52,6 +53,7 @@ There is deliberately no Homebrew formula: its prefix is user-writable, which wo
 sudo atomicrypt status
 sudo atomicrypt passphrase change --generate
 sudo atomicrypt tpm change-pin
+sudo atomicrypt datadisk auto-unlock /dev/sdb1
 ```
 
 Every change shows a plan first. Use `--dry-run` to only print it.

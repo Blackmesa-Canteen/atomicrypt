@@ -1,6 +1,6 @@
 // Package secret generates and handles the only secrets atomicrypt holds in
-// memory (design §3 I8): generated passphrases. Typed secrets never reach
-// this process.
+// memory (design §3 I8): generated passphrases and data-disk key files.
+// Typed secrets never reach this process.
 //
 // Two formats exist; both use only the layout-stable Alphabet, so a secret
 // shown on the desktop types the same at a boot prompt whose keymap is any
@@ -214,4 +214,19 @@ func Zero(b []byte) {
 	for i := range b {
 		b[i] = 0
 	}
+}
+
+// KeyfileSize is the length of a data-disk key file (design §5.5): 512 bits,
+// far beyond what any attack on a LUKS2 keyslot could use.
+const KeyfileSize = 64
+
+// GenerateKeyfile returns KeyfileSize bytes from crypto/rand for a data-disk
+// key file. The caller must Zero it after writing.
+func GenerateKeyfile() ([]byte, error) {
+	out := make([]byte, KeyfileSize)
+	if _, err := rand.Read(out); err != nil {
+		Zero(out)
+		return nil, errRandom(err)
+	}
+	return out, nil
 }

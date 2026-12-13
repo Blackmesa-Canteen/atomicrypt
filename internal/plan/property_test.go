@@ -9,6 +9,7 @@ import (
 
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/luks"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/probe"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/sysconf"
 )
 
 var genKind = rapid.SampledFrom([]luks.SlotKind{
@@ -124,8 +125,41 @@ func genFacts(t *rapid.T) probe.Facts {
 	return f
 }
 
+// genDataDisk draws data-disk requests over every refusal dimension of
+// design §5.5, plannable ones included.
+func genDataDisk(t *rapid.T) DataDiskAutoUnlock {
+	r := DataDiskAutoUnlock{
+		Disk: probe.LUKSDevice{
+			Path: testDev, UUID: testUUID,
+			Version: rapid.SampledFrom([]int{0, 1, 2, 2, 2}).Draw(t, "ddversion"),
+			IsRoot:  rapid.IntRange(0, 4).Draw(t, "ddroot") == 0,
+		},
+		DuplicateUUID: rapid.IntRange(0, 9).Draw(t, "dddup") == 0,
+		CrypttabPath:  DefaultCrypttab,
+		KeysDir:       testKeysDir,
+		KeysDirExists: rapid.Bool().Draw(t, "ddkeysdir"),
+		KeyfileExists: rapid.IntRange(0, 5).Draw(t, "ddkeyfile") == 0,
+		Date:          "2026-12-13",
+	}
+	if rapid.IntRange(0, 5).Draw(t, "ddbaddir") == 0 {
+		r.KeysDirExists, r.KeysDirProblem = true, "it is not a directory"
+	}
+	switch rapid.IntRange(0, 3).Draw(t, "ddcase") {
+	case 0:
+		r.Crypttab = sysconf.Decision{Case: sysconf.CaseA,
+			Name: rapid.SampledFrom([]string{"luks-" + testUUID, "data", "../x", "."}).Draw(t, "ddname")}
+	case 1:
+		r.Crypttab = caseB(rapid.Bool().Draw(t, "ddnofail"))
+	case 2:
+		r.Crypttab = sysconf.Decision{Case: sysconf.CaseC, Name: "data", Reason: "several lines refer to this disk"}
+	}
+	return r
+}
+
 func genRequest(t *rapid.T) Request {
-	switch rapid.IntRange(0, 2).Draw(t, "op") {
+	switch rapid.IntRange(0, 3).Draw(t, "op") {
+	case 3:
+		return genDataDisk(t)
 	case 0:
 		r := PassphraseChange{
 			Generate:        rapid.Bool().Draw(t, "generate"),
@@ -275,6 +309,10 @@ func checkBuild(t *rapid.T, v *luks.Volume, f probe.Facts, req Request) {
 		}
 		expect[PlaceholderBase] = luks.KindTPM2
 		checkTPMPlan(t, r, v, f, p)
+	case DataDiskAutoUnlock:
+		checkDataDiskPlan(t, r, v, p)
+		nw, _ := v.FreeSlot()
+		expect[nw] = luks.KindPassword // added; nothing pre-existing is removed
 	}
 	if !mapsEqual(after, expect) {
 		t.Fatalf("end state %v, want %v", after, expect)
@@ -361,6 +399,56 @@ func checkTPMPlan(t *rapid.T, r TPMEnroll, v *luks.Volume, f probe.Facts, p *Pla
 				t.Fatal("planned although a bootable root initramfs lacks TPM2")
 			}
 		}
+	}
+}
+
+// TestPropertyBuildDataDisk biases toward data-disk requests.
+func TestPropertyBuildDataDisk(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		checkBuild(t, genVolume(t), genFacts(t), genDataDisk(t))
+	})
+}
+
+// checkDataDiskPlan: a data-disk plan exists only when no §5.5 refusal
+// applies, adds exactly one key-file slot, removes nothing and never claims
+// a human proof.
+func checkDataDiskPlan(t *rapid.T, r DataDiskAutoUnlock, v *luks.Volume, p *Plan) {
+	switch {
+	case r.Disk.IsRoot:
+		t.Fatal("planned for the system disk")
+	case r.Disk.Version != 2:
+		t.Fatalf("planned for LUKS version %d", r.Disk.Version)
+	case r.DuplicateUUID, r.KeyfileExists, r.KeysDirProblem != "":
+		t.Fatalf("planned despite a refusal: %+v", r)
+	case r.Crypttab.Case != sysconf.CaseA && r.Crypttab.Case != sysconf.CaseB:
+		t.Fatalf("planned for crypttab case %v", r.Crypttab.Case)
+	case !ValidName(r.Crypttab.Name):
+		t.Fatalf("planned with name %q", r.Crypttab.Name)
+	case len(humanSlots(v)) == 0:
+		t.Fatal("planned without a human slot to authorize luksAddKey")
+	}
+	for _, st := range p.Steps {
+		e := st.Expect
+		if len(e.Removed)+len(e.RemovedNew)+len(e.MayRemove) > 0 || st.PointOfNoReturn || st.ProvesHuman || st.UsesSecret {
+			t.Fatalf("step %s: %+v", st.ID, st)
+		}
+		if mut := st.Action == ActAddKeyfile; mut != (len(e.Added) > 0) {
+			t.Fatalf("step %s (%s) adds %v", st.ID, st.Action, e.Added)
+		}
+		// Only the new slot is ever named: the passphrase is never touched.
+		nw, _ := v.FreeSlot()
+		for _, f := range []string{"--key-slot", "--new-key-slot"} {
+			if x, ok := flagValue(st.Cmd.Args, f); ok && x != slotArg(nw) {
+				t.Fatalf("step %s names slot %s, not the new slot %d", st.ID, x, nw)
+			}
+		}
+	}
+	dd := p.DataDisk
+	if dd == nil || (dd.Append != "") != (r.Crypttab.Case == sysconf.CaseA) || !strings.Contains(dd.Append+" ", "nofail") && dd.Append != "" {
+		t.Fatalf("DataDisk %+v for case %v", dd, r.Crypttab.Case)
+	}
+	if !slices.ContainsFunc(p.Warns, func(w string) bool { return strings.Contains(w, "whoever can unlock the system disk") }) {
+		t.Fatal("trade-off not stated")
 	}
 }
 
@@ -647,9 +735,17 @@ func checkModel(t *rapid.T, p *Plan) {
 			tpmTries += st.Attempts
 			verified = true
 		}
-		if st.Action == ActVerifySlot {
+		if st.Action == ActVerifySlot || st.Action == ActVerifyKeyfile {
 			if ks, _ := flagValue(st.Cmd.Args, "--key-slot"); strings.HasPrefix(norm(ks), "new:") {
 				verified = true
+			}
+		}
+		if st.Action == ActAddKeyfile || st.Action == ActVerifyKeyfile {
+			if st.ProvesHuman {
+				t.Fatalf("I4: %s (%s) claims a human proof with a key file", st.ID, st.Action)
+			}
+			if st.Action == ActAddKeyfile && slices.ContainsFunc(st.Cmd.Args, func(a string) bool { return strings.HasPrefix(a, "--key-file") }) {
+				t.Fatalf("I4: %s authorizes with a key file", st.ID)
 			}
 		}
 		if len(e.Removed)+len(e.RemovedNew) > 0 {

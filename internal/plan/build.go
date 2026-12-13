@@ -38,6 +38,10 @@ func Build(req Request, v *luks.Volume, f probe.Facts) (*Plan, error) {
 		p, tpm2, err = buildTPM(r, v, f)
 	case *TPMEnroll:
 		p, tpm2, err = buildTPM(*r, v, f)
+	case DataDiskAutoUnlock:
+		p, err = buildDataDisk(r, v)
+	case *DataDiskAutoUnlock:
+		p, err = buildDataDisk(*r, v)
 	default:
 		return nil, fmt.Errorf("plan: unsupported request %T", req)
 	}
@@ -52,6 +56,14 @@ func Build(req Request, v *luks.Volume, f probe.Facts) (*Plan, error) {
 		for i := range after.Tokens {
 			if t := &after.Tokens[i]; t.ID >= PlaceholderBase && t.Type == luks.TokenTPM2 {
 				t.TPM2 = tpm2
+			}
+		}
+	}
+	if p.DataDisk != nil {
+		// Shown as "password (file-backed)": its secret is the key file.
+		for i := range after.Slots {
+			if after.Slots[i].ID == p.DataDisk.Slot {
+				after.Slots[i].FileBacked = true
 			}
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/luks"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/runner"
 )
 
 // Check verifies the safety invariants (design §3 I3, I4, I6, I7, I9) of p by
@@ -64,6 +65,11 @@ type sim struct {
 	// invariant is checked both with and without them.
 	maybeGone   map[luks.SlotID]string
 	mayRemovers map[string]bool // steps with Expect.MayRemove
+	// keyfileOf: add-keyfile step ID -> its key file path. keyfileSlot: the
+	// slots those steps added. A key-file slot is a password slot to
+	// cryptsetup but never a human method (I4).
+	keyfileOf   map[string]string
+	keyfileSlot map[luks.SlotID]bool
 	generated   bool
 	pnr         bool
 	tpmTries    int
@@ -84,6 +90,8 @@ func newSim(v *luks.Volume) *sim {
 		stepIDs:     map[string]bool{},
 		maybeGone:   map[luks.SlotID]string{},
 		mayRemovers: map[string]bool{},
+		keyfileOf:   map[string]string{},
+		keyfileSlot: map[luks.SlotID]bool{},
 		nextSlot:    PlaceholderBase,
 		nextToken:   tokenPlaceholderBase,
 	}
@@ -102,7 +110,7 @@ func newSim(v *luks.Volume) *sim {
 func (s *sim) humans() int {
 	n := 0
 	for _, sl := range s.slots {
-		if sl.Human() {
+		if sl.Human() && !s.keyfileSlot[sl.ID] {
 			n++
 		}
 	}
@@ -206,9 +214,20 @@ func (s *sim) step(p *Plan, st *Step) error {
 			}
 			for id, sl := range s.newSlot {
 				if slotArg(sl) == ks {
+					if _, kf := s.keyfileOf[id]; kf {
+						return fmt.Errorf("slot %s holds a key file; it is verified with verify-keyfile, not by typing", ks)
+					}
 					delete(s.unverified, id)
 				}
 			}
+		}
+	case ActVerifyKeyfile:
+		if err := s.verifyKeyfile(st, args); err != nil {
+			return err
+		}
+	case ActAddKeyfile:
+		if err := s.checkAddKeyfile(p, st, args); err != nil {
+			return err
 		}
 	case ActAddPassphrase, ActEnrollRecovery, ActEnrollTPM2:
 		want := map[Action]luks.SlotKind{ActAddPassphrase: luks.KindPassword,
@@ -235,6 +254,9 @@ func (s *sim) step(p *Plan, st *Step) error {
 		}
 		if st.UsesSecret && st.Action != ActAddPassphrase {
 			return errors.New("only add-passphrase may use the generated secret")
+		}
+		if err := noFileAuth(args); err != nil {
+			return err
 		}
 	case ActKillSlot, ActWipeSlots:
 		if len(e.Added) > 0 || !removes || st.Rollback != nil || st.ProvesHuman {
@@ -284,6 +306,10 @@ func (s *sim) step(p *Plan, st *Step) error {
 	if len(e.Added) > 0 {
 		if err := s.add(st); err != nil {
 			return err
+		}
+		if st.Action == ActAddKeyfile {
+			s.keyfileOf[st.ID] = args[len(args)-1] // shape checked by checkAddKeyfile
+			s.keyfileSlot[s.newSlot[st.ID]] = true
 		}
 		if st.ProvesHuman && st.ProvenNewSlot == st.ID {
 			if err := s.prove(st, args, true); err != nil {
@@ -336,6 +362,94 @@ func (s *sim) checkCmd(p *Plan, st *Step) error {
 	return nil
 }
 
+// noFileAuth refuses argv that would authorize a new key with a file (I4:
+// keyfiles never authorize enrollments; the existing secret is typed).
+func noFileAuth(args []string) error {
+	for _, a := range args {
+		for _, f := range []string{"--key-file", "--volume-key-file", "--master-key-file"} {
+			if a == f || strings.HasPrefix(a, f+"=") {
+				return fmt.Errorf("I4: %s would authorize with a file instead of a typed secret", f)
+			}
+		}
+	}
+	return nil
+}
+
+// checkAddKeyfile checks an add-keyfile step (design §7.5 "add keyfile"):
+// luksAddKey --disable-external-tokens --new-key-slot NEW DEV KEYFILE,
+// authorized by a secret typed on the TTY, adding exactly one password slot
+// with the planned ID, with a rollback, never the point of no return.
+func (s *sim) checkAddKeyfile(p *Plan, st *Step, args []string) error {
+	e := st.Expect
+	if len(e.Added) != 1 || e.Added[0] != luks.KindPassword || len(e.Removed)+len(e.RemovedNew) > 0 {
+		return errors.New("add-keyfile must add exactly one password slot and remove nothing")
+	}
+	if st.Rollback == nil {
+		return errors.New("I7: adding step has no rollback")
+	}
+	if st.PointOfNoReturn {
+		return errors.New("an adding step cannot be the point of no return")
+	}
+	if st.UsesSecret {
+		return errors.New("add-keyfile reads its key from the key file, not the generated secret")
+	}
+	if st.Cmd.Stdin != runner.StdinTTY {
+		return errors.New("add-keyfile must let the user type the authorizing secret on the TTY")
+	}
+	if err := noFileAuth(args); err != nil {
+		return err
+	}
+	n := len(args)
+	if n < 4 || args[0] != "luksAddKey" || !hasArg(args, "--disable-external-tokens") || args[n-2] != p.Device {
+		return fmt.Errorf("add-keyfile argv must be luksAddKey --disable-external-tokens --new-key-slot N DEV KEYFILE, got %q", args)
+	}
+	kf := args[n-1]
+	if !filepath.IsAbs(kf) || filepath.Clean(kf) != kf || strings.HasPrefix(kf, "/dev/") || kf == p.Device || kf != st.Cmd.Args[len(st.Cmd.Args)-1] {
+		return fmt.Errorf("add-keyfile key file %q must be a clean absolute path outside /dev", kf)
+	}
+	if len(e.AddedIDs) != 1 {
+		return errors.New("add-keyfile must name its new slot")
+	}
+	if nk, _ := flagValue(args, "--new-key-slot"); nk != slotArg(e.AddedIDs[0]) {
+		return errors.New("add-keyfile --new-key-slot does not match Expect.AddedIDs")
+	}
+	return nil
+}
+
+// verifyKeyfile checks a verify-keyfile step: it must open exactly a slot
+// that an add-keyfile step of this plan added, with that step's key file,
+// without a prompt. A key file never proves the human floor (I4).
+func (s *sim) verifyKeyfile(st *Step, args []string) error {
+	e := st.Expect
+	if len(e.Added) > 0 || len(e.Removed)+len(e.RemovedNew) > 0 || len(e.MayRemove) > 0 || st.Rollback != nil || st.PointOfNoReturn {
+		return errors.New("prove/verify steps must not change slots")
+	}
+	if st.ProvesHuman {
+		return errors.New("I4: a key file never proves the human floor")
+	}
+	if st.UsesSecret || st.Cmd.Stdin != runner.StdinNull {
+		return errors.New("verify-keyfile reads only the key file and must not prompt")
+	}
+	if len(args) == 0 || args[0] != "open" || !hasArg(args, "--test-passphrase") || !hasArg(args, "--tries=1") || !hasArg(args, "--disable-external-tokens") {
+		return errors.New("verify-keyfile argv needs open --test-passphrase --disable-external-tokens --tries=1")
+	}
+	ks, okS := flagValue(args, "--key-slot")
+	kf, okF := flagValue(args, "--key-file")
+	if !okS || !okF {
+		return errors.New("verify-keyfile needs --key-file and --key-slot")
+	}
+	for id, path := range s.keyfileOf {
+		if sl, ok := s.slots[s.newSlot[id]]; ok && slotArg(sl.ID) == ks {
+			if kf != path {
+				return fmt.Errorf("verify-keyfile uses key file %q, but slot %s was added with %q", kf, ks, path)
+			}
+			delete(s.unverified, id)
+			return nil
+		}
+	}
+	return fmt.Errorf("verify-keyfile --key-slot %s is not a key-file slot added in this plan", ks)
+}
+
 // prove records a human proof. afterAdd is true when the proven slot is the
 // one this very step added.
 func (s *sim) prove(st *Step, args []string, afterAdd bool) error {
@@ -379,7 +493,7 @@ func (s *sim) prove(st *Step, args []string, afterAdd bool) error {
 		return errors.New("systemd-cryptenroll cannot be restricted to one slot; its proof is unspecific")
 	}
 	sl, ok := s.slots[id]
-	if !ok || !sl.Human() {
+	if !ok || !sl.Human() || s.keyfileSlot[id] {
 		return fmt.Errorf("I4: proven slot %d is not an existing human slot", id)
 	}
 	if ks, _ := flagValue(args, "--key-slot"); ks != slotArg(id) {

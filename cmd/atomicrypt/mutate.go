@@ -47,30 +47,96 @@ func (a *app) generator() execute.SecretGenerator {
 	return secret.GenerateWords
 }
 
-// mutate is the flow shared by all commands that change a header: harden,
-// lock, refuse leftovers, probe, plan, render, confirm, execute, report.
-func (a *app) mutate(ctx context.Context, req plan.Request) error {
+// guard prepares a mutation: harden the process, take the run lock and
+// refuse while an earlier run's intent record exists. The caller defers
+// release.
+func (a *app) guard() (release func(), err error) {
 	warns, err := secret.Harden()
 	if err != nil {
-		return failed(fmt.Errorf(ui.MsgHardenFail, err))
+		return nil, failed(fmt.Errorf(ui.MsgHardenFail, err))
 	}
 	for _, w := range warns {
 		fmt.Fprintln(a.stderr, "WARNING: "+w)
 	}
-	release, err := acquireLock(a.paths.lock)
+	release, err = acquireLock(a.paths.lock)
+	if err != nil {
+		return nil, err
+	}
+	in, err := execute.FileJournal{Path: a.paths.journal}.Read()
+	if err != nil {
+		release()
+		return nil, failed(err)
+	}
+	if in != nil {
+		release()
+		return nil, refused(fmt.Sprintf(ui.MsgIntentPresent, in.Op, in.StepID, in.Device) + "\n" + ui.MsgIntentHint)
+	}
+	return release, nil
+}
+
+// errDryRun ends a run after the plan was shown (exit 0).
+var errDryRun = errors.New("dry run")
+
+// planOrRefuse turns a plan.Build error into the CLI's exit error.
+func (a *app) planOrRefuse(err error) error {
+	if r, ok := asRefusal(err); ok {
+		a.ui.RenderRefusal(r)
+		return &exitErr{code: exitRefused}
+	}
+	return failed(err)
+}
+
+// present renders p and asks for confirmation (unless --yes). It returns
+// errDryRun after a dry run and an exit error when the user declines.
+func (a *app) present(ctx context.Context, p *plan.Plan) error {
+	a.ui.RenderPlan(p)
+	if a.dryRun {
+		a.ui.DryRun()
+		return errDryRun
+	}
+	if !a.yes {
+		ok, err := a.ui.ConfirmPlan(ctx)
+		if err != nil {
+			return failed(err)
+		}
+		if !ok {
+			a.ui.Aborted()
+			return &exitErr{code: exitAborted}
+		}
+	}
+	return nil
+}
+
+// execute runs p with the executor, writing the audit log.
+func (a *app) execute(ctx context.Context, p *plan.Plan, read execute.VolumeReader) (execute.Result, error) {
+	audit, err := openAudit(a.paths.audit)
+	if err != nil {
+		return execute.Result{}, failed(fmt.Errorf(ui.MsgAuditFail, a.paths.audit, err))
+	}
+	defer audit.Close()
+	ex := execute.Executor{
+		Runner:   a.rn,
+		Read:     read,
+		Journal:  execute.FileJournal{Path: a.paths.journal},
+		Audit:    audit,
+		UI:       a.ui,
+		Generate: a.generator(),
+	}
+	res := ex.Run(ctx, p)
+	if errors.Is(res.Err, execute.ErrPendingIntent) {
+		return res, refused(res.Err.Error() + "\n" + ui.MsgIntentHint)
+	}
+	return res, nil
+}
+
+// mutate is the flow shared by all commands that change a header: harden,
+// lock, refuse leftovers, probe, plan, render, confirm, execute, report.
+func (a *app) mutate(ctx context.Context, req plan.Request) error {
+	release, err := a.guard()
 	if err != nil {
 		return err
 	}
 	defer release()
-
-	journal := execute.FileJournal{Path: a.paths.journal}
-	in, err := journal.Read()
-	if err != nil {
-		return failed(err)
-	}
-	if in != nil {
-		return refused(fmt.Sprintf(ui.MsgIntentPresent, in.Op, in.StepID, in.Device) + "\n" + ui.MsgIntentHint)
-	}
 
 	facts, err := probe.Gather(ctx, a.rn)
 	if err != nil {
@@ -94,48 +160,21 @@ func (a *app) mutate(ctx context.Context, req plan.Request) error {
 
 	p, err := plan.Build(req, vol, facts)
 	if err != nil {
-		if r, ok := asRefusal(err); ok {
-			a.ui.RenderRefusal(r)
-			return &exitErr{code: exitRefused}
-		}
-		return failed(err)
+		return a.planOrRefuse(err)
 	}
 	if a.genStyle != "" {
 		a.ui.SecretStyle = a.genStyle
 	}
-	a.ui.RenderPlan(p)
-	if a.dryRun {
-		a.ui.DryRun()
+	switch err := a.present(ctx, p); {
+	case errors.Is(err, errDryRun):
 		return nil
-	}
-	if !a.yes {
-		ok, err := a.ui.ConfirmPlan(ctx)
-		if err != nil {
-			return failed(err)
-		}
-		if !ok {
-			a.ui.Aborted()
-			return &exitErr{code: exitAborted}
-		}
+	case err != nil:
+		return err
 	}
 
-	audit, err := openAudit(a.paths.audit)
+	res, err := a.execute(ctx, p, read)
 	if err != nil {
-		return failed(fmt.Errorf(ui.MsgAuditFail, a.paths.audit, err))
-	}
-	defer audit.Close()
-
-	ex := execute.Executor{
-		Runner:   a.rn,
-		Read:     read,
-		Journal:  journal,
-		Audit:    audit,
-		UI:       a.ui,
-		Generate: a.generator(),
-	}
-	res := ex.Run(ctx, p)
-	if errors.Is(res.Err, execute.ErrPendingIntent) {
-		return refused(res.Err.Error() + "\n" + ui.MsgIntentHint)
+		return err
 	}
 	a.ui.Outcome(res.Outcome, res.Err, res.Final)
 	if code := outcomeCode(res.Outcome); code != exitOK {

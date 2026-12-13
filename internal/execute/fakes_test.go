@@ -70,6 +70,10 @@ type fakeDisk struct {
 	tokens map[int]luks.Token
 	fp     map[luks.SlotID]string // slot fingerprints ("" when unset)
 	tfp    map[int]string         // token fingerprints
+	// keyfiles: slot -> key file path for slots added by luksAddKey with a
+	// positional key file; `open --key-file F --key-slot N` succeeds only
+	// for the matching pair.
+	keyfiles map[luks.SlotID]string
 	// enrolled: tokens added by systemd-cryptenroll --tpm2-device in this
 	// run. `open --token-only --token-id T` succeeds only for those, so a
 	// verify step can never be satisfied by a pre-existing token.
@@ -94,7 +98,7 @@ type fakeDisk struct {
 
 func newDisk(t *testing.T, specs ...sspec) *fakeDisk {
 	d := &fakeDisk{t: t, dev: testDev, uuid: testUUID, slots: map[luks.SlotID]bool{}, tokens: map[int]luks.Token{},
-		fp: map[luks.SlotID]string{}, tfp: map[int]string{}, enrolled: map[int]bool{},
+		fp: map[luks.SlotID]string{}, tfp: map[int]string{}, enrolled: map[int]bool{}, keyfiles: map[luks.SlotID]string{},
 		fail: map[int]bool{}, applyFail: map[int]bool{}, runErr: map[int]error{},
 		before: map[int]func(*fakeDisk){}, after: map[int]func(*fakeDisk){}, events: new([]string)}
 	tid := 0
@@ -194,6 +198,7 @@ func (d *fakeDisk) human(id luks.SlotID) bool {
 
 func (d *fakeDisk) removeSlot(id luks.SlotID) {
 	delete(d.slots, id)
+	delete(d.keyfiles, id)
 	delete(d.fp, id)
 	for tid, t := range d.tokens {
 		t.Keyslots = slices.DeleteFunc(t.Keyslots, func(k luks.SlotID) bool { return k == id })
@@ -281,6 +286,27 @@ func (d *fakeDisk) apply(c runner.Cmd) int {
 	case runner.Cryptsetup:
 		switch a[0] {
 		case "luksAddKey":
+			if slices.Contains(a, "--key-file") {
+				d.t.Errorf("luksAddKey authorized by a key file: %q", a)
+				return 1
+			}
+			if _, ok := flag(a, "--key-slot"); !ok {
+				// Key file enrollment: any typed human secret authorizes;
+				// the new key is the positional file.
+				nv, _ := flag(a, "--new-key-slot")
+				nw := atoiSlot(nv)
+				human := false
+				for id := range d.slots {
+					human = human || (d.human(id) && d.keyfiles[id] == "")
+				}
+				if !human || d.slots[nw] || c.Stdin != runner.StdinTTY {
+					return 1
+				}
+				d.slots[nw] = true
+				d.fp[nw] = fmt.Sprintf("slot-%d-gen-%d", nw, len(d.calls))
+				d.keyfiles[nw] = a[len(a)-1]
+				return 0
+			}
 			ov, _ := flag(a, "--key-slot")
 			nv, _ := flag(a, "--new-key-slot")
 			old, nw := atoiSlot(ov), atoiSlot(nv)
@@ -309,9 +335,14 @@ func (d *fakeDisk) apply(c runner.Cmd) int {
 				if t, ok := d.tokens[id]; !ok || t.Type != luks.TokenTPM2 || !d.enrolled[id] {
 					return 1
 				}
+			} else if kf, ok := flag(a, "--key-file"); ok {
+				ks, _ := flag(a, "--key-slot")
+				if d.keyfiles[atoiSlot(ks)] != kf {
+					return 2
+				}
 			} else {
 				ks, _ := flag(a, "--key-slot")
-				if !d.human(atoiSlot(ks)) {
+				if !d.human(atoiSlot(ks)) || d.keyfiles[atoiSlot(ks)] != "" {
 					return 2
 				}
 			}

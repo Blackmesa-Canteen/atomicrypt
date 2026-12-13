@@ -244,3 +244,18 @@ func TestHarden(t *testing.T) {
 		t.Logf("mlockall warning (non-fatal): %s", out)
 	}
 }
+
+func TestGenerateKeyfile(t *testing.T) {
+	a, err := GenerateKeyfile()
+	if err != nil || len(a) != KeyfileSize {
+		t.Fatalf("%d bytes, %v", len(a), err)
+	}
+	b, _ := GenerateKeyfile()
+	if bytes.Equal(a, b) {
+		t.Fatal("two key files are equal")
+	}
+	Zero(a)
+	if !bytes.Equal(a, make([]byte, KeyfileSize)) {
+		t.Fatal("not zeroed")
+	}
+}

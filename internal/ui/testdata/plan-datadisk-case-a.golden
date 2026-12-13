@@ -1,0 +1,41 @@
+
+Plan: datadisk-auto-unlock on /dev/test
+Volume UUID: 11111111-2222-3333-4444-555555555555
+
+Key slots before:
+  SLOT  KIND      TOKEN  PIN/FORMAT  PCRS  AFTER
+  0     password  -      -           -     kept
+
+Key slots after (expected):
+  SLOT  KIND                    TOKEN  PIN/FORMAT  PCRS  BEFORE
+  0     password                -      -           -     unchanged
+  1     password (file-backed)  -      -           -     NEW
+
+Steps:
+  1. add the key file /etc/cryptsetup-keys.d/luks-11111111-2222-3333-4444-555555555555.key to slot 1, authorized by an existing passphrase or recovery key
+       $ /usr/sbin/cryptsetup luksAddKey --disable-external-tokens --new-key-slot 1 /dev/test /etc/cryptsetup-keys.d/luks-11111111-2222-3333-4444-555555555555.key
+       prompt: an EXISTING passphrase or recovery key of THIS data disk; the new key is read from the key file
+       if a later step fails: remove the new key-file slot 1 (the key file is deleted too)
+  2. verify that the key file opens slot 1
+       $ /usr/sbin/cryptsetup open --test-passphrase --disable-external-tokens --tries=1 --key-file /etc/cryptsetup-keys.d/luks-11111111-2222-3333-4444-555555555555.key --key-slot 1 /dev/test
+
+Files (outside the LUKS header):
+  - before step 1: create the directory /etc/cryptsetup-keys.d (mode 0700)
+  - before step 1: create the key file /etc/cryptsetup-keys.d/luks-11111111-2222-3333-4444-555555555555.key (64 random bytes, mode 0400)
+  - if a step fails or is rolled back: the key file is deleted again
+  - after the last step: append these lines to /etc/crypttab (an existing file is first backed up as crypttab.atomicrypt-<UTC time> in the same directory; a new file gets mode 0600):
+        # atomicrypt 2026-12-13: key in /etc/cryptsetup-keys.d/luks-11111111-2222-3333-4444-555555555555.key
+        luks-11111111-2222-3333-4444-555555555555 UUID=11111111-2222-3333-4444-555555555555 none nofail,headless=true
+  - /etc/fstab is never edited
+
+This plan proves:
+  - an existing passphrase or recovery key of this disk was accepted
+  - the key file /etc/cryptsetup-keys.d/luks-11111111-2222-3333-4444-555555555555.key opens the new slot 1
+  - no existing slot was changed: the disk can still be unlocked by hand
+
+This plan does NOT prove:
+  - that the disk unlocks at the next boot: boot-time unlock is not proven until the next boot (the passphrase keeps working if it does not)
+
+Warnings:
+  - whoever can unlock the system disk (including via TPM2, without typing anything) can read the key file and unlock this data disk
+

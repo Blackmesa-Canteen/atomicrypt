@@ -163,6 +163,9 @@ func (u *UI) RenderPlan(p *plan.Plan) {
 			fmt.Fprintf(w, "       %s\n", u.bold("*** "+msgPlanPNR+" ***"))
 		}
 	}
+	if dd := p.DataDisk; dd != nil {
+		u.renderDataDiskFiles(dd)
+	}
 	list := func(title string, items []string) {
 		if len(items) == 0 {
 			return

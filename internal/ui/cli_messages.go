@@ -29,6 +29,20 @@ const (
 	MsgResumeDeviceFail = "the device in the intent record could not be read"
 )
 
+// Messages of datadisk auto-unlock (design §5.5).
+const (
+	MsgDeviceConflict   = "DEVICE %s and --device %s differ; give the disk only once"
+	MsgNoDataDisk       = "no LUKS2 data disk found (the system disk is never offered); pass DEVICE"
+	MsgSeveralDataDisks = "several LUKS2 data disks found; choose one by passing DEVICE:"
+	MsgDiskUnknown      = "%s is not among the LUKS devices that lsblk reports, so atomicrypt cannot tell whether it is the system disk"
+	MsgNotLUKS          = "%s is not a LUKS volume"
+	MsgUUIDMismatch     = "the header of %s has UUID %s, but lsblk reported %s"
+	MsgCrypttabRead     = "cannot read %s: %v"
+	MsgKeyfileWrite     = "cannot write the key file %s: %v"
+	MsgRelabelFail      = "restorecon %s failed (%v); the SELinux label may be wrong, run: restorecon %s"
+	MsgWrittenWarn      = "%s was updated, but a follow-up step failed (%v); check its SELinux label: restorecon -v %s"
+)
+
 // MsgContainer explains why containers are refused and how to run on the host.
 func MsgContainer(args []string) string {
 	return "atomicrypt must run on the host, not inside a container (toolbox, distrobox, podman). " +

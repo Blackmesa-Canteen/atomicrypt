@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/execute"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/plan"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/ui"
 )
 
@@ -28,20 +29,37 @@ type hooks struct {
 	allowFile      bool // a regular file may stand in for a block device
 	skipBinary     bool // skip the writable-binary warning
 	stateDir       string
+	etcDir         string // stands in for /etc (crypttab, fstab, cryptsetup-keys.d)
 }
 
-// paths are the state files; stateDir redirects them for tests.
-type paths struct{ lock, journal, audit string }
+// paths are the state and config files; stateDir and etcDir redirect them
+// for tests.
+type paths struct {
+	lock, journal, audit     string
+	crypttab, fstab, keysDir string
+	relabel                  bool // run restorecon on files written under /etc
+}
 
 func (h hooks) paths() paths {
-	if h.stateDir == "" {
-		return paths{lock: lockPath, journal: execute.DefaultJournalPath, audit: auditPath}
+	p := paths{
+		lock: lockPath, journal: execute.DefaultJournalPath, audit: auditPath,
+		crypttab: plan.DefaultCrypttab, fstab: plan.DefaultFstab, keysDir: plan.DefaultKeysDir,
+		relabel: true,
 	}
-	return paths{
-		lock:    filepath.Join(h.stateDir, "atomicrypt.lock"),
-		journal: filepath.Join(h.stateDir, "pending.json"),
-		audit:   filepath.Join(h.stateDir, "atomicrypt.log"),
+	if h.stateDir != "" {
+		p.lock = filepath.Join(h.stateDir, "atomicrypt.lock")
+		p.journal = filepath.Join(h.stateDir, "pending.json")
+		p.audit = filepath.Join(h.stateDir, "atomicrypt.log")
 	}
+	if h.etcDir != "" {
+		// Test files are not under /etc, so their SELinux label is not ours
+		// to fix.
+		p.crypttab = filepath.Join(h.etcDir, "crypttab")
+		p.fstab = filepath.Join(h.etcDir, "fstab")
+		p.keysDir = filepath.Join(h.etcDir, "cryptsetup-keys.d")
+		p.relabel = false
+	}
+	return p
 }
 
 // inContainer reports whether we run inside a container (toolbox, podman,

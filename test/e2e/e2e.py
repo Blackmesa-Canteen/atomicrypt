@@ -353,10 +353,118 @@ def g_power_loss(current, pin):
     assert code == 0, f"resume --clear exit {code}\n{out[-1500:]}"
 
 
+# --------------------------------------------------------------- data disk gates (v0.2)
+
+VM_NAME = os.environ.get("ATOMICRYPT_LAB_NAME", "atomicrypt-lab")
+DATA_DEV = "/dev/vdb"  # the lab's 2G second disk (test/vm/lab.sh create)
+DATA_PASS = "Datapass-Lab-1357"
+VIRSH = ["host-spawn", "virsh", "--connect", "qemu:///session"]
+
+
+def data_uuid():
+    return ssh(f"cryptsetup luksUUID {DATA_DEV}").stdout.strip()
+
+
+def format_data_disk():
+    """Lab setup only (the throwaway VM's empty second disk): a LUKS2 data
+    disk with one passphrase, as a desktop partition manager would leave it."""
+    # printf, not a here-string: the key must not end with a newline
+    ssh(f"printf %s {DATA_PASS!r} | cryptsetup -q luksFormat --type luks2 --pbkdf pbkdf2 "
+        f"--pbkdf-force-iterations 1000 {DATA_DEV} -")
+    log(f"data disk formatted, UUID {data_uuid()}")
+
+
+def sha(path):
+    return ssh(f"sha256sum {path} 2>/dev/null || echo none").stdout.split()[0]
+
+
+def mapper_active(name):
+    return ssh(f"test -b /dev/mapper/{name}", check=False).returncode == 0
+
+
+@gate("datadisk auto-unlock, no crypttab line (case A) + reboot unlock")
+def g_datadisk_a(root_secret):
+    uuid = data_uuid()
+    name = f"luks-{uuid}"
+    code, out = run_atomicrypt("datadisk auto-unlock", [
+        CONFIRM,
+        (P_ENTER_PASS, DATA_PASS),  # luksAddKey: an existing data-disk passphrase
+    ])
+    assert code == 0, f"exit {code}\n{out[-2000:]}"
+    tab = ssh("cat /etc/crypttab").stdout
+    assert re.search(rf"(?m)^{re.escape(name)}\s+UUID={uuid}\s+none\s+nofail,headless=true\s*$", tab), tab
+    mode = ssh(f"stat -c %a /etc/cryptsetup-keys.d/{name}.key").stdout.strip()
+    assert mode == "400", f"keyfile mode {mode}"
+    reboot(root_secret, "passphrase")
+    assert mapper_active(name), "data disk not unlocked at boot"
+    return name, out
+
+
+def undo_from_output(out, name):
+    """Run the undo commands atomicrypt printed (proves they are correct)."""
+    kill = re.search(r"cryptsetup luksKillSlot \S+ \d+", out)
+    assert kill, "no luksKillSlot undo command printed"
+    backup = re.search(r"/etc/crypttab\.atomicrypt-\S+", out)
+    assert backup, "no crypttab backup path printed"
+    ssh(f"cryptsetup close {name}")
+    ssh(kill.group(0) + " -q")
+    ssh(f"rm /etc/cryptsetup-keys.d/{name}.key")
+    ssh(f"cp {backup.group(0)} /etc/crypttab")
+    log("case A undone with the printed commands")
+
+
+@gate("datadisk auto-unlock, existing 'none' crypttab line (case B) + reboot unlock")
+def g_datadisk_b(root_secret):
+    uuid = data_uuid()
+    ssh(f"echo 'data UUID={uuid} none discard,nofail' >> /etc/crypttab")
+    before = sha("/etc/crypttab")
+    code, out = run_atomicrypt("datadisk auto-unlock", [
+        CONFIRM,
+        (P_ENTER_PASS, DATA_PASS),
+    ])
+    assert code == 0, f"exit {code}\n{out[-2000:]}"
+    assert sha("/etc/crypttab") == before, "crypttab changed in case B"
+    assert ssh("stat -c %a /etc/cryptsetup-keys.d/data.key").stdout.strip() == "400"
+    reboot(root_secret, "passphrase")
+    assert mapper_active("data"), "data disk not unlocked at boot"
+
+
+@gate("boot with the data disk detached completes (nofail)")
+def g_datadisk_missing(root_secret):
+    ssh("systemctl poweroff", check=False)
+    for _ in range(60):
+        r = subprocess.run(VIRSH + ["domstate", VM_NAME], capture_output=True, text=True)
+        if "shut off" in r.stdout:
+            break
+        time.sleep(2)
+    subprocess.run(VIRSH + ["detach-disk", VM_NAME, "vdb", "--config"], check=True,
+                   capture_output=True, text=True)
+    try:
+        boot(root_secret, "passphrase")
+        t0 = time.time()
+        r = ssh("systemctl is-active graphical.target", check=False)
+        assert r.stdout.strip() == "active", f"graphical.target {r.stdout.strip()}"
+        assert ssh("systemctl is-active emergency.target", check=False).stdout.strip() != "active"
+        log(f"booted without the data disk ({time.time() - t0:.0f}s after SSH)")
+    finally:
+        ssh("systemctl poweroff", check=False)
+        for _ in range(60):
+            r = subprocess.run(VIRSH + ["domstate", VM_NAME], capture_output=True, text=True)
+            if "shut off" in r.stdout:
+                break
+            time.sleep(2)
+        img = os.path.expanduser(f"~/.local/share/libvirt/images/{VM_NAME}-1.qcow2")
+        subprocess.run(VIRSH + ["attach-disk", VM_NAME, img, "vdb", "--driver", "qemu",
+                                "--subdriver", "qcow2", "--targetbus", "virtio", "--config"],
+                       check=True, capture_output=True, text=True)
+        log("data disk re-attached (config)")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", required=True)
     ap.add_argument("--initial", default=os.environ.get("ATOMICRYPT_LAB_PASSPHRASE", "labpass-old"))
+    ap.add_argument("--gates", choices=["v01", "datadisk"], default="v01")
     args = ap.parse_args()
 
     boot(args.initial, "passphrase")
@@ -366,6 +474,13 @@ def main():
     ssh("chmod 0755 /usr/local/bin/atomicrypt && atomicrypt version")
 
     try:
+        if args.gates == "datadisk":
+            format_data_disk()
+            name, out = g_datadisk_a(args.initial)
+            undo_from_output(out, name)
+            g_datadisk_b(args.initial)
+            g_datadisk_missing(args.initial)
+            return 0 if all(r == "PASS" for _, r, _ in RESULTS) else 1
         g_status()
         typed = "Labpass-Typed-2468"
         g_pass_typed(args.initial, typed)

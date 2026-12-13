@@ -12,7 +12,26 @@ import (
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/luks"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/plan"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/probe"
+	"github.com/Blackmesa-Canteen/atomicrypt/internal/sysconf"
 )
+
+const fixtureUUID = "11111111-2222-3333-4444-555555555555"
+
+func ddRequest(d sysconf.Decision) plan.DataDiskAutoUnlock {
+	return plan.DataDiskAutoUnlock{
+		Disk:         probe.LUKSDevice{Path: "/dev/test", UUID: fixtureUUID, Version: 2},
+		Crypttab:     d,
+		CrypttabPath: "/etc/crypttab",
+		KeysDir:      "/etc/cryptsetup-keys.d",
+		Date:         "2026-12-13",
+	}
+}
+
+// ddCaseB: an existing plain line without nofail (warned about).
+func ddCaseB() sysconf.Decision {
+	l := sysconf.ParseCrypttab([]byte("# data disk\nvault UUID=" + fixtureUUID + " none luks\n"))[1]
+	return sysconf.Decision{Case: sysconf.CaseB, Name: "vault", Match: &l, NoNofail: true}
+}
 
 var update = flag.Bool("update", false, "rewrite golden files")
 
@@ -76,6 +95,8 @@ func TestRenderPlanGolden(t *testing.T) {
 		{"passphrase-generated", plan.PassphraseChange{Generate: true}, "password-only.json"},
 		{"recovery-replace", plan.RecoveryAdd{Replace: true}, "password-recovery.json"},
 		{"tpm-change-pin", plan.TPMEnroll{ChangePIN: true}, "password-tpm2-pin.json"},
+		{"datadisk-case-a", ddRequest(sysconf.Decision{Case: sysconf.CaseA, Name: "luks-" + fixtureUUID}), "password-only.json"},
+		{"datadisk-case-b", ddRequest(ddCaseB()), "password-recovery.json"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
