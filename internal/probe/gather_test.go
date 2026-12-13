@@ -104,6 +104,7 @@ func auroraSetup(t *testing.T) (*fakeRunner, fstest.MapFS) {
 		"run/ostree-booted": {},
 		"etc/os-release":    {Data: []byte(td(t, "aurora/os-release"))},
 		"proc/cmdline":      {Data: []byte(td(t, "aurora/cmdline"))},
+		"proc/meminfo":      {Data: []byte("MemTotal:        3995384 kB\nMemFree:          812344 kB\n")},
 		"sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c":   {Data: []byte{7, 0, 0, 0, 1}},
 		"ostree/boot.0/default/" + bootedBoot + "/0":                                 link(bootedBoot, bootedSum),
 		"ostree/boot.0/default/" + rollBoot + "/0":                                   link(rollBoot, rollbackSum),
@@ -136,6 +137,9 @@ func TestGatherAurora(t *testing.T) {
 	}
 	if f.Platform != "fedora-atomic" || !f.UBlue {
 		t.Errorf("platform: %q ublue=%v", f.Platform, f.UBlue)
+	}
+	if f.MemTotalBytes != 3995384*1024 {
+		t.Errorf("MemTotalBytes %d", f.MemTotalBytes)
 	}
 	if f.DesktopKeymap != "us" || f.BootKeymap != "us" || f.BootKeymapSource != KeymapFromCmdline {
 		t.Errorf("keymaps: %q %q", f.DesktopKeymap, f.BootKeymap)
@@ -183,7 +187,7 @@ func TestGatherDegradesToUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	if f.IsRoot || f.TPMPresent != Unknown || f.SecureBoot != Unknown || f.Lockout != nil ||
-		f.Platform != "generic" || f.UBlue || f.SystemdVersion != 0 || len(f.Devices) != 0 || len(f.Deployments) != 0 {
+		f.Platform != "generic" || f.UBlue || f.SystemdVersion != 0 || len(f.Devices) != 0 || len(f.Deployments) != 0 || f.MemTotalBytes != 0 {
 		t.Errorf("not unknown: %+v", f)
 	}
 }
@@ -415,5 +419,22 @@ func TestReadVolumeJSON(t *testing.T) {
 	}
 	if _, err := ReadVolumeJSON(context.Background(), &fakeRunner{}, "/dev/y"); err == nil {
 		t.Fatal("start failure must be an error")
+	}
+}
+
+func TestParseMemTotal(t *testing.T) {
+	for in, want := range map[string]uint64{
+		"MemTotal:       16290112 kB\nMemFree: 1 kB\n": 16290112 * 1024,
+		"MemFree: 1 kB\nMemTotal: 4194304 kB":          4 << 30,
+		"":                                             0,
+		"MemTotal: 12 MB\n":                            0,
+		"MemTotal: lots kB\n":                          0,
+		"MemTotal:\n":                                  0,
+		"MemTotal: 18446744073709551615 kB\n":          0,
+		"SwapTotal: 8 kB\n":                            0,
+	} {
+		if got := parseMemTotal(in); got != want {
+			t.Errorf("%q: %d, want %d", in, got, want)
+		}
 	}
 }

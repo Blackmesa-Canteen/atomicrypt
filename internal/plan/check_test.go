@@ -94,6 +94,33 @@ func TestCheckRejectsUnsafePlans(t *testing.T) {
 		{"rollback wipes the token ID", tpmRe, func(p *Plan) { p.Steps[0].Rollback.Cmd.Args[0] = "--wipe-slot={new-token:enroll}" }, "token placeholder"},
 		{"enroll claims a slot ID", tpmRe, func(p *Plan) { p.Steps[0].Expect.AddedIDs = []luks.SlotID{3} }, "AddedIDs"},
 		{"verify claims itself", pass, func(p *Plan) { p.Steps[1].ProvenNewSlot = "verify" }, "itself"},
+
+		// Expect.MayRemove / ExceptRemovedBy (tpmRe: pw0 tpm1(7) fido2;
+		// enroll may remove slot 1, wipe-old leaves it out then).
+		{"may remove human slot", tpmRe, func(p *Plan) { p.Steps[0].Expect.MayRemove = []luks.SlotID{0} }, "I4"},
+		{"may remove human slot too", tpmRe, func(p *Plan) { p.Steps[0].Expect.MayRemove = []luks.SlotID{1, 0} }, "I4"},
+		{"may remove recovery slot", func(t *testing.T) *Plan { return mustBuild(t, TPMEnroll{}, mkVol(pw(0), tpm(1, 7), rec(2))) }, func(p *Plan) {
+			p.Steps[0].Expect.MayRemove = []luks.SlotID{2}
+		}, "I4"},
+		{"may remove fido2", tpmRe, func(p *Plan) { p.Steps[0].Expect.MayRemove = []luks.SlotID{2} }, "I6"},
+		{"may remove missing slot", tpmRe, func(p *Plan) { p.Steps[0].Expect.MayRemove = []luks.SlotID{9} }, "does not exist"},
+		{"may remove twice", tpmRe, func(p *Plan) { p.Steps[0].Expect.MayRemove = []luks.SlotID{1, 1} }, "twice"},
+		{"may remove without PIN", tpmRe, func(p *Plan) { p.Steps[0].Cmd.Args[4] = "--tpm2-with-pin=no" }, "PIN"},
+		{"may remove without human proof", tpmRe, func(p *Plan) { p.Steps[0].ProvesHuman = false }, "I4"},
+		{"verify may remove", tpmRe, func(p *Plan) { p.Steps[1].Expect.MayRemove = []luks.SlotID{1} }, "only enroll-tpm2"},
+		{"wipe may remove", tpmRe, func(p *Plan) { p.Steps[2].Expect.MayRemove = []luks.SlotID{1} }, "only enroll-tpm2"},
+		{"rollback may remove", tpmRe, func(p *Plan) { p.Steps[0].Rollback.Expect.MayRemove = []luks.SlotID{1} }, "rollback"},
+		{"rollback except", tpmRe, func(p *Plan) { p.Steps[0].Rollback.ExceptRemovedBy = "enroll" }, "rollback"},
+		{"wipe does not leave out the maybe-removed slot", tpmRe, func(p *Plan) { p.Steps[2].ExceptRemovedBy = "" }, "I6"},
+		{"maybe-removed slot never wiped", tpmRe, func(p *Plan) { deleteStep(p, "wipe-old") }, "depend on systemd"},
+		{"except names a step without MayRemove", tpmRe, func(p *Plan) { p.Steps[2].ExceptRemovedBy = "verify" }, "MayRemove"},
+		{"except on verify", tpmRe, func(p *Plan) { p.Steps[1].ExceptRemovedBy = "enroll" }, "only wipe-slots"},
+		{"wipe before enroll that may remove", tpmRe, func(p *Plan) { p.Steps[0], p.Steps[2] = p.Steps[2], p.Steps[0] }, ""},
+		{"second enrollment may remove the same slot", tpmRe, func(p *Plan) {
+			e2 := p.Steps[0]
+			e2.ID = "enroll-2"
+			p.Steps = slices.Insert(p.Steps, 2, e2)
+		}, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -154,6 +181,55 @@ func TestResolveArgs(t *testing.T) {
 	}
 	for _, bad := range []string{"{new-slot:", "{bogus:a}", "{new-slot:}", "{new-token:zz}"} {
 		if _, err := ResolveArgs([]string{bad}, map[string]string{}); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestExceptRemoved(t *testing.T) {
+	p := mustBuild(t, TPMEnroll{ChangePIN: true}, mkVol(pw(0), tpm(1, 7), tpm(3, 7)))
+	w := stepByID(p, "wipe-old")
+	for _, tc := range []struct {
+		gone    []luks.SlotID
+		args    string
+		removed []luks.SlotID
+		skip    bool
+	}{
+		{nil, "--wipe-slot=1,3 " + testDev, []luks.SlotID{1, 3}, false},
+		{[]luks.SlotID{1}, "--wipe-slot=3 " + testDev, []luks.SlotID{3}, false},
+		{[]luks.SlotID{3}, "--wipe-slot=1 " + testDev, []luks.SlotID{1}, false},
+		{[]luks.SlotID{1, 3}, "", nil, true},
+		{[]luks.SlotID{7}, "--wipe-slot=1,3 " + testDev, []luks.SlotID{1, 3}, false},
+	} {
+		args, removed, skip, err := ExceptRemoved(w, tc.gone)
+		if err != nil || strings.Join(args, " ") != tc.args || !slices.Equal(removed, tc.removed) || skip != tc.skip {
+			t.Errorf("gone %v: args %q removed %v skip %v err %v", tc.gone, args, removed, skip, err)
+		}
+	}
+	if !slices.Equal(w.Cmd.Args, []string{"--wipe-slot=1,3", testDev}) || !slices.Equal(w.Expect.Removed, []luks.SlotID{1, 3}) {
+		t.Fatal("ExceptRemoved modified the step")
+	}
+	// Argv and Expect that disagree are an error, not a silent skip.
+	bad := *w
+	bad.Expect.Removed = []luks.SlotID{1, 3, 5}
+	if _, _, _, err := ExceptRemoved(&bad, []luks.SlotID{1, 3}); err == nil {
+		t.Error("disagreeing argv accepted")
+	}
+	kill := Step{ID: "k", Action: ActKillSlot, ExceptRemovedBy: "enroll", Cmd: cs(argsKillSlot(testDev, "1")...)}
+	if _, _, _, err := ExceptRemoved(&kill, []luks.SlotID{1}); err == nil {
+		t.Error("kill-slot accepted")
+	}
+}
+
+func TestSlotList(t *testing.T) {
+	for _, ids := range [][]luks.SlotID{nil, {1}, {0, 3, 31}} {
+		got, err := ParseSlotList(FormatSlotList(ids))
+		if err != nil || !slices.Equal(got, ids) {
+			t.Errorf("%v: %v %v", ids, got, err)
+		}
+	}
+	for _, bad := range []string{"x", "1,", "-1", "32", " 1"} {
+		if _, err := ParseSlotList(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}

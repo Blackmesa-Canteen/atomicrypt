@@ -38,6 +38,7 @@ func GatherWith(ctx context.Context, r runner.Runner, fsys fs.FS) (Facts, error)
 	f.TPMPresent = g.hasTPM2()
 	f.SecureBoot = g.secureBoot()
 	f.Lockout = g.lockout()
+	f.MemTotalBytes = parseMemTotal(g.readString("proc/meminfo"))
 
 	osr := g.osRelease()
 	ostree := g.exists("run/ostree-booted")
@@ -141,6 +142,27 @@ func parseCryptsetupVersion(out string) string {
 		return f[1]
 	}
 	return ""
+}
+
+// parseMemTotal returns the MemTotal line of /proc/meminfo in bytes, 0 when
+// it is missing or malformed.
+func parseMemTotal(meminfo string) uint64 {
+	for _, line := range strings.Split(meminfo, "\n") {
+		rest, ok := strings.CutPrefix(line, "MemTotal:")
+		if !ok {
+			continue
+		}
+		f := strings.Fields(rest)
+		if len(f) != 2 || f[1] != "kB" {
+			return 0
+		}
+		n, err := strconv.ParseUint(f[0], 10, 64)
+		if err != nil || n > (1<<64-1)/1024 {
+			return 0
+		}
+		return n * 1024
+	}
+	return 0
 }
 
 func (g *gatherer) hasTPM2() Tristate {

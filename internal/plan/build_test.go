@@ -453,8 +453,11 @@ func TestTPMReenrollKeepsPCRsAndWipesOld(t *testing.T) {
 		t.Error(argv(&p.Steps[0]))
 	}
 	w := stepByID(p, "wipe-old")
-	if argv(w) != ce262+" --wipe-slot=1 "+testDev || !w.PointOfNoReturn {
-		t.Error(argv(w))
+	if argv(w) != ce262+" --wipe-slot=1 "+testDev || !w.PointOfNoReturn || w.ExceptRemovedBy != "enroll" {
+		t.Error(argv(w), w.ExceptRemovedBy)
+	}
+	if e := stepByID(p, "enroll"); !slices.Equal(e.Expect.MayRemove, []luks.SlotID{1}) || len(e.Expect.Removed) != 0 {
+		t.Errorf("enroll expect %+v", e.Expect)
 	}
 	if got := kinds(p.After); !mapsEqual(got, map[luks.SlotID]luks.SlotKind{0: "password", 2: "recovery", 3: "fido2", PlaceholderBase: "tpm2"}) {
 		t.Error(got)
@@ -470,8 +473,100 @@ func TestTPMChangePIN(t *testing.T) {
 	if p.Op != "tpm-change-pin" || !strings.Contains(argv(&p.Steps[0]), "--tpm2-pcrs=0+7 ") {
 		t.Error(p.Op, argv(&p.Steps[0]))
 	}
-	if w := stepByID(p, "wipe-old"); w == nil || argv(w) != ce262+" --wipe-slot=1,2 "+testDev {
-		t.Error("wipe-old")
+	if w := stepByID(p, "wipe-old"); w == nil || argv(w) != ce262+" --wipe-slot=1,2 "+testDev || w.ExceptRemovedBy != "enroll" ||
+		!strings.Contains(w.Description, "did not already replace") {
+		t.Errorf("wipe-old %+v", w)
+	}
+	e := stepByID(p, "enroll")
+	if !slices.Equal(e.Expect.MayRemove, []luks.SlotID{1, 2}) {
+		t.Errorf("MayRemove %v", e.Expect.MayRemove)
+	}
+	if !strings.Contains(e.Description, "may itself replace one of the old TPM2 slots 1, 2") || !strings.Contains(e.Description, "new PIN") {
+		t.Errorf("description %q", e.Description)
+	}
+	if !slices.ContainsFunc(p.NotProv, func(s string) bool {
+		return strings.Contains(s, "one of the old TPM2 slots 1, 2 can be restored") && strings.Contains(s, "passphrase or recovery key is not affected")
+	}) {
+		t.Errorf("notprov %q", p.NotProv)
+	}
+}
+
+// systemd-cryptenroll only replaces an old slot whose policy hash can equal
+// the new one's: same PCR set, and a PIN.
+func TestTPMMayRemove(t *testing.T) {
+	noPIN := sspec{ID: 2, Kind: luks.KindTPM2, TPM: &luks.TPM2{PCRs: []int{7}}}
+	sha1 := sspec{ID: 3, Kind: luks.KindTPM2, TPM: &luks.TPM2{PIN: true, PinFormat: luks.PinPBKDF2, PCRs: []int{7}, PCRBank: "sha1"}}
+	for _, tc := range []struct {
+		name   string
+		req    TPMEnroll
+		v      *luks.Volume
+		may    []luks.SlotID
+		except string
+	}{
+		{"first enrollment", TPMEnroll{}, mkVol(pw(0)), nil, ""},
+		{"same pcrs", TPMEnroll{}, mkVol(pw(0), tpm(1, 7)), []luks.SlotID{1}, "enroll"},
+		{"same pcrs, direct", TPMEnroll{PinMode: "direct"}, mkVol(pw(0), tpm(1, 7)), []luks.SlotID{1}, "enroll"},
+		{"other pcrs", TPMEnroll{PCRs: []int{0, 7}}, mkVol(pw(0), tpm(1, 7)), nil, ""},
+		{"old slot without PIN", TPMEnroll{}, mkVol(pw(0), tpm(1, 7), noPIN), []luks.SlotID{1}, "enroll"},
+		{"only old slot without PIN", TPMEnroll{}, mkVol(pw(0), noPIN), nil, ""},
+		{"bank is not compared", TPMEnroll{}, mkVol(pw(0), sha1), []luks.SlotID{3}, "enroll"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := Build(tc.req, tc.v, goodFacts())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := stepByID(p, "enroll").Expect.MayRemove; !slices.Equal(got, tc.may) {
+				t.Errorf("MayRemove %v, want %v", got, tc.may)
+			}
+			if w := stepByID(p, "wipe-old"); w != nil && w.ExceptRemovedBy != tc.except {
+				t.Errorf("ExceptRemovedBy %q, want %q", w.ExceptRemovedBy, tc.except)
+			}
+			if hasMay := slices.ContainsFunc(p.NotProv, func(s string) bool { return strings.Contains(s, "can be restored") }); hasMay != (len(tc.may) > 0) {
+				t.Errorf("notprov %q", p.NotProv)
+			}
+		})
+	}
+}
+
+// The Argon2id memory cost of --tpm2-with-pin=yes is capped at 1 GiB on
+// machines with at least 4 GiB of RAM; elsewhere systemd chooses.
+func TestTPMArgon2idMemoryCap(t *testing.T) {
+	const gib = 1 << 30
+	for _, tc := range []struct {
+		name string
+		sd   int
+		mode string
+		mem  uint64
+		want bool
+	}{
+		{"262 yes 4GiB", 262, "yes", 4 * gib, true},
+		{"263 yes 64GiB", 263, "yes", 64 * gib, true},
+		{"262 yes just under 4GiB", 262, "yes", 4*gib - 1, false},
+		{"262 yes unknown memory", 262, "yes", 0, false},
+		{"262 direct", 262, "direct", 64 * gib, false},
+		{"261 yes is PBKDF2", 261, "yes", 64 * gib, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := goodFacts()
+			f.SystemdVersion = tc.sd
+			f.MemTotalBytes = tc.mem
+			p, err := Build(TPMEnroll{PinMode: tc.mode}, mkVol(pw(0)), f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := stepByID(p, "enroll")
+			got := slices.Contains(e.Cmd.Args, "--tpm2-argon2id-memory=1G")
+			if got != tc.want {
+				t.Errorf("argv %q", e.Cmd.Args)
+			}
+			if got && (e.Cmd.Args[len(e.Cmd.Args)-1] != testDev || !strings.Contains(e.Description, "capped at 1 GiB")) {
+				t.Errorf("argv %q description %q", e.Cmd.Args, e.Description)
+			}
+			if !got && strings.Contains(strings.Join(e.Cmd.Args, " ")+e.Description, "argon2id-memory") {
+				t.Errorf("argv %q", e.Cmd.Args)
+			}
+		})
 	}
 }
 
@@ -609,7 +704,7 @@ func TestTPMPinMode(t *testing.T) {
 				t.Error(argv(&p.Steps[0]))
 			}
 			if strings.Contains(argv(&p.Steps[0]), "argon2id-memory") {
-				t.Error("--tpm2-argon2id-memory must not be used yet")
+				t.Error("--tpm2-argon2id-memory needs a known MemTotal of at least 4 GiB")
 			}
 		})
 	}

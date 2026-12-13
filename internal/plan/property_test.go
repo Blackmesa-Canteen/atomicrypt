@@ -88,6 +88,7 @@ func genFacts(t *rapid.T) probe.Facts {
 		UBlue:          rapid.Bool().Draw(t, "ublue"),
 		DesktopKeymap:  rapid.SampledFrom(genKeymaps).Draw(t, "dk"),
 		BootKeymap:     rapid.SampledFrom(genKeymaps).Draw(t, "bk"),
+		MemTotalBytes:  rapid.SampledFrom([]uint64{0, 2 << 30, 4<<30 - 1, 4 << 30, 64 << 30}).Draw(t, "mem"),
 	}
 	if f.BootKeymap != "" {
 		f.BootKeymapSource = rapid.SampledFrom([]string{probe.KeymapFromCmdline, probe.KeymapFromVconsole, ""}).Draw(t, "bksrc")
@@ -297,6 +298,10 @@ func checkTPMPlan(t *rapid.T, r TPMEnroll, v *luks.Volume, f probe.Facts, p *Pla
 	if f.Lockout != nil && (f.Lockout.InLockout || f.Lockout.Remaining() < 3) {
 		t.Fatal("I9: planned with lockout budget exhausted")
 	}
+	wantCap := strings.Contains(args, "--tpm2-with-pin=yes") && f.SystemdVersion >= 262 && f.MemTotalBytes >= 4<<30
+	if strings.Contains(args, "--tpm2-argon2id-memory=1G ") != wantCap || strings.Count(args, "argon2id") > 1 {
+		t.Fatalf("systemd %d, %d bytes of RAM: argv %q", f.SystemdVersion, f.MemTotalBytes, args)
+	}
 	var tok *luks.Token
 	for i := range p.After.Tokens {
 		if p.After.Tokens[i].ID >= PlaceholderBase {
@@ -320,6 +325,26 @@ func checkTPMPlan(t *rapid.T, r TPMEnroll, v *luks.Volume, f probe.Facts, p *Pla
 	}
 	if r.ChangePIN && len(v.SlotsOfKind(luks.KindTPM2)) == 0 {
 		t.Fatal("change-pin without existing TPM2 slot")
+	}
+	// systemd-cryptenroll may replace exactly the old TPM2+PIN slots with
+	// the new PCR set by itself; the explicit wipe then leaves it out.
+	var may []luks.SlotID
+	for _, s := range v.Slots {
+		if s.Kind == luks.KindTPM2 && s.Token.TPM2 != nil && s.Token.TPM2.PIN {
+			old := slices.Clone(s.Token.TPM2.PCRs)
+			slices.Sort(old)
+			if slices.Equal(slices.Compact(old), pcrs) {
+				may = append(may, s.ID)
+			}
+		}
+	}
+	if got := p.Steps[0].Expect.MayRemove; !slices.Equal(got, may) {
+		t.Fatalf("MayRemove %v, want %v", got, may)
+	}
+	for _, s := range p.Steps {
+		if s.Action == ActWipeSlots && (s.ExceptRemovedBy == "enroll") != (len(may) > 0) {
+			t.Fatalf("wipe step %s: ExceptRemovedBy %q with MayRemove %v", s.ID, s.ExceptRemovedBy, may)
+		}
 	}
 	verifies := 0
 	for _, s := range p.Steps {
@@ -403,7 +428,7 @@ func mutatePlan(t *rapid.T, p *Plan) {
 			}
 		}
 	}
-	switch rapid.IntRange(0, 10).Draw(t, "mut") {
+	switch rapid.IntRange(0, 12).Draw(t, "mut") {
 	case 0:
 		p.Steps = slices.Delete(p.Steps, i, i+1)
 	case 1:
@@ -467,6 +492,17 @@ func mutatePlan(t *rapid.T, p *Plan) {
 		} else {
 			st.ProvenNewSlot = stepID("provennew")
 		}
+	case 11: // Expect.MayRemove
+		switch rapid.IntRange(0, 2).Draw(t, "maymut") {
+		case 0:
+			st.Expect.MayRemove = nil
+		case 1:
+			st.Expect.MayRemove = []luks.SlotID{luks.SlotID(rapid.IntRange(0, 31).Draw(t, "mayid"))}
+		case 2:
+			st.Expect.MayRemove = append(slices.Clone(st.Expect.MayRemove), luks.SlotID(rapid.IntRange(0, 31).Draw(t, "mayid2")))
+		}
+	case 12:
+		st.ExceptRemovedBy = stepID("except")
 	}
 }
 
@@ -494,7 +530,8 @@ func checkModel(t *rapid.T, p *Plan) {
 		return "slot:" + a
 	}
 	removed := map[string]bool{}
-	proven := map[string]bool{} // symbolic slots proven by typing --key-slot
+	mayGone := map[string]string{} // symbolic slot -> step that may have removed it
+	proven := map[string]bool{}    // symbolic slots proven by typing --key-slot
 	anyProof, verified := false, true
 	tpmTries := 0
 
@@ -525,6 +562,12 @@ func checkModel(t *rapid.T, p *Plan) {
 		for _, w := range want {
 			if removed[w] {
 				t.Fatalf("slot %s removed twice", w)
+			}
+			if by, ok := mayGone[w]; ok {
+				if st.ExceptRemovedBy != by {
+					t.Fatalf("I6: %s removes slot %s, which step %s may already have removed", st.ID, w, by)
+				}
+				delete(mayGone, w)
 			}
 			if id, ok := strings.CutPrefix(w, "slot:"); ok {
 				s, exists := before[atoiSlotID(id)]
@@ -612,6 +655,28 @@ func checkModel(t *rapid.T, p *Plan) {
 		if len(e.Removed)+len(e.RemovedNew) > 0 {
 			checkRemoval(st, true)
 		}
+		if len(e.MayRemove) > 0 {
+			// systemd-cryptenroll replaces an old TPM2+PIN slot itself.
+			if st.Action != ActEnrollTPM2 || !slices.ContainsFunc(st.Cmd.Args, func(a string) bool {
+				return a == "--tpm2-with-pin=yes" || a == "--tpm2-with-pin=direct"
+			}) {
+				t.Fatalf("%s (%s) may remove slots: %q", st.ID, st.Action, st.Cmd.Args)
+			}
+			if !anyProof || !verified {
+				t.Fatalf("I3/I4: %s may remove slots before proof/verification", st.ID)
+			}
+			for _, id := range e.MayRemove {
+				w := "slot:" + slotArg(id)
+				s, ok := before[id]
+				if !ok || s.Kind != luks.KindTPM2 || s.Human() || s.Shared || removed[w] {
+					t.Fatalf("I4/I6: %s may remove slot %d (%+v)", st.ID, id, s)
+				}
+				if _, dup := mayGone[w]; dup {
+					t.Fatalf("slot %d may be removed twice", id)
+				}
+				mayGone[w] = st.ID
+			}
+		}
 		if len(e.Added) > 0 {
 			if len(e.Added) != 1 || st.Rollback == nil {
 				t.Fatalf("adding step %s: %+v", st.ID, e)
@@ -633,6 +698,9 @@ func checkModel(t *rapid.T, p *Plan) {
 	}
 	if !verified {
 		t.Fatal("Check accepted a plan whose new slot is never verified")
+	}
+	if len(mayGone) > 0 {
+		t.Fatalf("Check accepted a plan whose end state depends on systemd: %v", mayGone)
 	}
 	if tpmTries > 2 {
 		t.Fatalf("I9: %d TPM PIN attempts", tpmTries)

@@ -166,23 +166,40 @@ func tokenTypeOf(k luks.SlotKind) string {
 	return ""
 }
 
-// match requires c to be exactly what e describes (I6).
-func match(c change, e plan.Expect, resolved map[string]string) error {
+// match requires c to be exactly what e describes (I6). Besides the required
+// removals, at most one slot of e.MayRemove may have disappeared; mayGone
+// reports which.
+func match(c change, e plan.Expect, resolved map[string]string) (mayGone []luks.SlotID, err error) {
 	want := slices.Clone(e.Removed)
 	for _, st := range e.RemovedNew {
 		v, ok := resolved[plan.PlaceholderKey(plan.PHNewSlot, st)]
 		if !ok {
-			return fmt.Errorf("slot added by step %q is unknown", st)
+			return nil, fmt.Errorf("slot added by step %q is unknown", st)
 		}
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		want = append(want, luks.SlotID(n))
 	}
 	slices.Sort(want)
-	if !slices.Equal(want, c.removed) {
-		return fmt.Errorf("expected slots %v removed, got %v", want, c.removed)
+	var extra []luks.SlotID
+	for _, id := range c.removed {
+		if !slices.Contains(want, id) {
+			extra = append(extra, id)
+		}
+	}
+	missing := slices.ContainsFunc(want, func(id luks.SlotID) bool { return !slices.Contains(c.removed, id) })
+	switch {
+	case missing:
+		return nil, fmt.Errorf("expected slots %v removed, got %v", want, c.removed)
+	case len(extra) == 0:
+	case len(e.MayRemove) == 0:
+		return nil, fmt.Errorf("expected slots %v removed, got %v", want, c.removed)
+	case len(extra) > 1 || !slices.Contains(e.MayRemove, extra[0]):
+		return nil, fmt.Errorf("expected slots %v removed and at most one of %v, got %v", want, e.MayRemove, c.removed)
+	default:
+		mayGone = extra
 	}
 
 	gotKinds := make([]luks.SlotKind, len(c.added))
@@ -193,7 +210,7 @@ func match(c change, e plan.Expect, resolved map[string]string) error {
 	slices.Sort(gotKinds)
 	slices.Sort(wantKinds)
 	if !slices.Equal(gotKinds, wantKinds) {
-		return fmt.Errorf("expected new slots of kinds %v, got %v", wantKinds, gotKinds)
+		return nil, fmt.Errorf("expected new slots of kinds %v, got %v", wantKinds, gotKinds)
 	}
 	if len(e.AddedIDs) > 0 {
 		ids := make([]luks.SlotID, len(c.added))
@@ -203,7 +220,7 @@ func match(c change, e plan.Expect, resolved map[string]string) error {
 		w := slices.Clone(e.AddedIDs)
 		slices.Sort(w)
 		if !slices.Equal(ids, w) {
-			return fmt.Errorf("expected new slots %v, got %v", w, ids)
+			return nil, fmt.Errorf("expected new slots %v, got %v", w, ids)
 		}
 	}
 
@@ -221,11 +238,11 @@ func match(c change, e plan.Expect, resolved map[string]string) error {
 			}
 		}
 		if found != 1 {
-			return fmt.Errorf("new %s slot %d has %d matching new tokens, want 1", s.Kind, s.ID, found)
+			return nil, fmt.Errorf("new %s slot %d has %d matching new tokens, want 1", s.Kind, s.ID, found)
 		}
 	}
 	if len(c.addedTokens) != nTok {
-		return fmt.Errorf("expected %d new tokens, got %d", nTok, len(c.addedTokens))
+		return nil, fmt.Errorf("expected %d new tokens, got %d", nTok, len(c.addedTokens))
 	}
-	return nil
+	return mayGone, nil
 }

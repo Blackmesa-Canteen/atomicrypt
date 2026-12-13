@@ -25,15 +25,19 @@ const (
 // ---------------------------------------------------------------- volumes
 
 type sspec struct {
-	ID   luks.SlotID
-	Kind luks.SlotKind
-	PCRs []int
+	ID    luks.SlotID
+	Kind  luks.SlotKind
+	PCRs  []int
+	NoPIN bool // TPM2 slot without a PIN
 }
 
 func pw(id luks.SlotID) sspec               { return sspec{ID: id, Kind: luks.KindPassword} }
 func rec(id luks.SlotID) sspec              { return sspec{ID: id, Kind: luks.KindRecovery} }
 func tpm(id luks.SlotID, pcrs ...int) sspec { return sspec{ID: id, Kind: luks.KindTPM2, PCRs: pcrs} }
 func fido(id luks.SlotID) sspec             { return sspec{ID: id, Kind: luks.KindFIDO2} }
+func tpmNoPIN(id luks.SlotID, pcrs ...int) sspec {
+	return sspec{ID: id, Kind: luks.KindTPM2, PCRs: pcrs, NoPIN: true}
+}
 
 func typeOf(k luks.SlotKind) string {
 	return map[luks.SlotKind]string{luks.KindRecovery: luks.TokenRecovery, luks.KindTPM2: luks.TokenTPM2,
@@ -82,6 +86,10 @@ type fakeDisk struct {
 	after       map[int]func(*fakeDisk) // extra change after the effect
 	hook        func(idx int, c runner.Cmd)
 	verifyFails int // failing verify attempts left (wrong passphrase/PIN)
+	// pcrDrift: the PCR values changed since the existing TPM2 slots were
+	// enrolled, so their policy hashes differ from a new enrollment's and
+	// systemd-cryptenroll replaces none of them.
+	pcrDrift bool
 }
 
 func newDisk(t *testing.T, specs ...sspec) *fakeDisk {
@@ -97,7 +105,10 @@ func newDisk(t *testing.T, specs ...sspec) *fakeDisk {
 		}
 		tok := luks.Token{ID: tid, Type: typeOf(s.Kind), Keyslots: []luks.SlotID{s.ID}}
 		if s.Kind == luks.KindTPM2 {
-			tok.TPM2 = &luks.TPM2{PIN: true, PinFormat: luks.PinArgon2id, PCRs: s.PCRs}
+			tok.TPM2 = &luks.TPM2{PIN: !s.NoPIN, PinFormat: luks.PinArgon2id, PCRs: s.PCRs}
+			if s.NoPIN {
+				tok.TPM2.PinFormat = luks.PinNone
+			}
 		}
 		d.tokens[tid] = tok
 		tid++
@@ -324,6 +335,7 @@ func (d *fakeDisk) apply(c runner.Cmd) int {
 			return 0
 		case slices.Contains(a, "--tpm2-device=auto"):
 			var pcrs []int
+			pin := false
 			for _, x := range a {
 				if v, ok := strings.CutPrefix(x, "--tpm2-pcrs="); ok {
 					for _, p := range strings.Split(v, "+") {
@@ -331,9 +343,33 @@ func (d *fakeDisk) apply(c runner.Cmd) int {
 						pcrs = append(pcrs, n)
 					}
 				}
+				pin = pin || x == "--tpm2-with-pin=yes" || x == "--tpm2-with-pin=direct"
 			}
-			_, tid := d.addSlot(luks.KindTPM2, &luks.TPM2{PIN: true, PinFormat: luks.PinArgon2id, PCRs: pcrs})
+			slices.Sort(pcrs)
+			// systemd v262 cryptenroll-tpm2.c: search_policy_hash() looks for
+			// an existing token with the same policy hash (PCR selection,
+			// current PCR values, PIN flag) before the new one is added; with
+			// a PIN it re-enrolls anyway and wipes the first match afterwards.
+			wipe := luks.SlotID(-1)
+			if pin && !d.pcrDrift {
+				tids := make([]int, 0, len(d.tokens))
+				for id := range d.tokens {
+					tids = append(tids, id)
+				}
+				slices.Sort(tids)
+				for _, id := range tids {
+					t := d.tokens[id]
+					if t.Type == luks.TokenTPM2 && t.TPM2 != nil && t.TPM2.PIN && slices.Equal(normPCRs(t.TPM2.PCRs), pcrs) && len(t.Keyslots) > 0 {
+						wipe = t.Keyslots[0]
+						break
+					}
+				}
+			}
+			_, tid := d.addSlot(luks.KindTPM2, &luks.TPM2{PIN: pin, PinFormat: luks.PinArgon2id, PCRs: pcrs})
 			d.enrolled[tid] = true
+			if wipe >= 0 {
+				d.removeSlot(wipe)
+			}
 			return 0
 		default:
 			for _, x := range a {
@@ -353,6 +389,12 @@ func (d *fakeDisk) apply(c runner.Cmd) int {
 	}
 	d.t.Errorf("fake disk does not understand %s %q", c.Path, a)
 	return 1
+}
+
+func normPCRs(in []int) []int {
+	out := slices.Clone(in)
+	slices.Sort(out)
+	return out
 }
 
 func (d *fakeDisk) argv(i int) string {

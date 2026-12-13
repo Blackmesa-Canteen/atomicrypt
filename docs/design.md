@@ -238,6 +238,23 @@ initramfs has systemd ≥ 262, else `direct`. Argon2id memory is capped
 (`--tpm2-argon2id-memory`, value fixed in M1) so initramfs unlock stays fast.
 `change-pin` = enroll with identical PCRs.
 
+**systemd 262 replaces an identical-policy slot itself** (found in the VM lab,
+`cryptenroll-tpm2.c`): when an existing TPM2+PIN token has the same PCR policy
+hash (same PCR selection *and current PCR values*), systemd verifies the new
+sealed object by unsealing it with the new PIN, adds the new slot, then wipes
+that one old slot in the same invocation. Whether this happens is only known
+at run time (PCR drift prevents it). So the enroll step declares
+`Expect.MayRemove` (old TPM2+PIN slots with the same PCR set, at most one may
+vanish); if one does, the step becomes the point of no return (the old slot
+cannot be restored; the passphrase/recovery floor is unaffected), and the
+later wipe step only removes the old slots that are still present
+(`ExceptRemovedBy`), or is skipped.
+
+Argon2id memory: `--tpm2-argon2id-memory=1G` when the PIN mode is `yes`,
+systemd ≥ 262 and RAM ≥ 4 GiB (systemd's default is up to 50% of RAM, paid on
+every boot in the initramfs); below 4 GiB systemd's own choice is kept (the
+3.7 GiB lab VM used 1.85 GiB and unlocked fine).
+
 The plan states plainly what the verify step does **not** prove: that PCRs will
 match at the next boot. Allowlisted PCRs make that likely; the first reboot is
 the real test, and the passphrase prompt is the fallback.
@@ -349,7 +366,7 @@ the intent record kept.
 | add typed passphrase | `cryptsetup luksAddKey --disable-external-tokens --key-slot OLD --new-key-slot NEW DEV` | TTY: old, new ×2 (interactive mode verifies the new one by default; `--verify-passphrase` would also ask for the old one twice) |
 | add generated passphrase / keyfile | `cryptsetup luksAddKey --disable-external-tokens --key-slot OLD --new-key-slot NEW DEV /dev/fd/3` | TTY: old; fd 3: secret bytes, **no trailing newline** (positional new key — `--key-file` would mean the *existing* key) |
 | kill slot | `cryptsetup luksKillSlot -q DEV N` | — (only after I4 holds) |
-| TPM enroll | `systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=P --tpm2-pcrlock= --tpm2-public-key= --tpm2-with-pin=yes\|direct [--tpm2-argon2id-memory=M] DEV` | TTY: passphrase, PIN ×2 |
+| TPM enroll | `systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=P [--tpm2-pcrlock=] --tpm2-public-key= --tpm2-with-pin=yes\|direct [--tpm2-argon2id-memory=1G] DEV` (`--tpm2-pcrlock=` only on systemd ≥ 255; `direct` only on ≥ 262) | TTY: passphrase (may be skipped: keyring cache), PIN ×2 |
 | TPM verify | `cryptsetup open --test-passphrase --tries=1 --token-only --token-id T DEV` | TTY: PIN |
 | wipe | `systemd-cryptenroll --wipe-slot=A[,B] DEV` | /dev/null |
 | recovery | `systemd-cryptenroll --recovery-key DEV` | TTY (key shown by systemd) |
@@ -464,6 +481,7 @@ Stated plainly to users:
 7. KDE/Plasma desktop-session unlock storage (KWallet?) for `migrate`.
 8. Reliable desktop-vs-boot keymap comparison on Wayland sessions
    (`localectl`, KDE/GNOME settings).
-9. `--tpm2-argon2id-memory` value format and a sane cap.
+9. ~~`--tpm2-argon2id-memory` value format and a sane cap~~ — resolved: bytes
+   with K/M/G suffixes (man page, systemd 262); cap 1G on ≥ 4 GiB RAM (§5.4).
 10. Does `systemd-cryptenroll --recovery-key` print to the TTY when stdout is
     the TTY under huh/Bubble Tea hand-off (expected yes).

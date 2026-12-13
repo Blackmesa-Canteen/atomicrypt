@@ -72,6 +72,8 @@ type Facts struct {
 	SecureBoot Tristate
 	Lockout    *Lockout // nil when unknown
 
+	MemTotalBytes uint64 // MemTotal of /proc/meminfo; 0 = unknown
+
 	Platform string // "fedora-atomic", "fedora", "generic"
 	UBlue    bool   // Universal Blue image (Aurora, Bluefin, Bazzite)
 

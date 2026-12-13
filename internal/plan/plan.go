@@ -71,6 +71,12 @@ const (
 	PHNewToken = "new-token"
 )
 
+// KeyRemoved is the kind of the resolved-value key "removed:<stepID>" that
+// the executor records after a step with Expect.MayRemove: the slots that
+// step actually removed, comma-separated ("" = none). It never appears in
+// argv; Step.ExceptRemovedBy consumes it.
+const KeyRemoved = "removed"
+
 // Expect is the exact change a step must cause to the keyslot table.
 // Anything else (including changes by other tools) aborts the run (I6).
 type Expect struct {
@@ -78,6 +84,17 @@ type Expect struct {
 	Removed []luks.SlotID   // slots that must disappear
 	// Removed may also reference slots added by earlier steps:
 	RemovedNew []string // step IDs whose added slot must disappear
+
+	// MayRemove are pre-existing slots the step is ALLOWED, not required, to
+	// remove; at most one of them may disappear. systemd-cryptenroll, asked
+	// to enroll TPM2 with a PIN, replaces an existing TPM2 slot whose PCR
+	// policy hash equals the new one's (same PCRs, same current PCR values,
+	// PIN) by itself: it unseals the new object with the new PIN, adds the
+	// new slot and wipes the first matching old one. Whether the hashes
+	// match is only known at run time (PCR values change with firmware
+	// updates). Once a MayRemove slot did disappear the step has passed the
+	// point of no return: its rollback would remove the only TPM2 slot.
+	MayRemove []luks.SlotID
 
 	// AddedIDs, when non-empty, are the exact IDs the added slots must get
 	// (same order as Added), e.g. luksAddKey --new-key-slot N.
@@ -108,6 +125,12 @@ type Step struct {
 	ProvesHuman   bool
 	ProvenSlot    *luks.SlotID
 	ProvenNewSlot string
+
+	// ExceptRemovedBy names an earlier step with Expect.MayRemove. At run
+	// time the slots that step actually removed are dropped from this step's
+	// Expect.Removed and from its --wipe-slot list; when none remain the
+	// step is skipped. Only wipe-slots steps may set it.
+	ExceptRemovedBy string
 }
 
 // Plan is an ordered list of steps plus everything the user must be told.

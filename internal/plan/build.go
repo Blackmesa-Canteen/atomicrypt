@@ -443,21 +443,53 @@ func buildTPM(r TPMEnroll, v *luks.Volume, f probe.Facts) (*Plan, *luks.TPM2, er
 		p.Warns = append(p.Warns, warn)
 	}
 
+	// systemd-cryptenroll replaces an old TPM2+PIN slot with the same PCR
+	// policy by itself (Expect.MayRemove). The PCR bank of the new
+	// enrollment is picked by systemd at run time, so the bank is not
+	// compared: listing a slot that cannot match costs nothing, missing one
+	// that does would stop the run (I6).
+	var mayRemove []luks.SlotID
+	for _, s := range oldTPM {
+		if t := s.Token; t != nil && t.TPM2 != nil && t.TPM2.PIN && slices.Equal(normPCRs(t.TPM2.PCRs), pcrs) {
+			mayRemove = append(mayRemove, s.ID)
+		}
+	}
+	argon2Mem := ""
+	desc := fmt.Sprintf("enroll TPM2+PIN bound to PCRs %s (PIN mode %s)", PCRString(pcrs), pinMode)
+	if pinMode == "yes" && f.SystemdVersion >= minSystemdDirect && f.MemTotalBytes >= argon2CapMinMem {
+		argon2Mem = argon2MemCap
+		desc = fmt.Sprintf("enroll TPM2+PIN bound to PCRs %s (PIN mode %s, Argon2id PIN hashing capped at 1 GiB of memory)", PCRString(pcrs), pinMode)
+	}
+	// mayText names the slot(s) systemd may replace; it replaces at most one.
+	var mayText string
+	rollbackDesc := "remove the new TPM2 slot"
+	switch len(mayRemove) {
+	case 0:
+	case 1:
+		mayText = "old TPM2 slot " + slotArg(mayRemove[0])
+	default:
+		mayText = "one of the old TPM2 slots " + strings.Join(slotList(slotsByID(v, mayRemove)), ", ")
+	}
+	if mayText != "" {
+		desc += fmt.Sprintf("; systemd-cryptenroll may itself replace %s (same PCR policy) after unlocking the new slot with the new PIN", mayText)
+		rollbackDesc += " (only if systemd-cryptenroll did not replace an old one)"
+	}
+
 	newSlot := Placeholder(PHNewSlot, "enroll")
 	p.Steps = []Step{
 		{
 			ID:          "enroll",
 			Action:      ActEnrollTPM2,
-			Description: fmt.Sprintf("enroll TPM2+PIN bound to PCRs %s (PIN mode %s)", PCRString(pcrs), pinMode),
+			Description: desc,
 			Prompt:      "your CURRENT disk passphrase or recovery key (not the TPM PIN), then the NEW TPM PIN twice",
-			Cmd:         tty(ce(argsEnrollTPM2(dev, pcrs, pinMode, f.SystemdVersion)...)),
+			Cmd:         tty(ce(argsEnrollTPM2(dev, pcrs, pinMode, f.SystemdVersion, argon2Mem)...)),
 			Attempts:    1,
-			Expect:      Expect{Added: []luks.SlotKind{luks.KindTPM2}},
+			Expect:      Expect{Added: []luks.SlotKind{luks.KindTPM2}, MayRemove: mayRemove},
 			ProvesHuman: true,
 			Rollback: &Step{
 				ID:          "rollback-enroll",
 				Action:      ActWipeSlots,
-				Description: "remove the new TPM2 slot",
+				Description: rollbackDesc,
 				Cmd:         ce(argsWipe(dev, []string{newSlot})...),
 				Attempts:    1,
 				Expect:      Expect{RemovedNew: []string{"enroll"}},
@@ -477,7 +509,7 @@ func buildTPM(r TPMEnroll, v *luks.Volume, f probe.Facts) (*Plan, *luks.TPM2, er
 		for i, s := range oldTPM {
 			ids[i] = s.ID
 		}
-		p.Steps = append(p.Steps, Step{
+		wipe := Step{
 			ID:              "wipe-old",
 			Action:          ActWipeSlots,
 			Description:     fmt.Sprintf("remove the old TPM2 slot(s) %s", strings.Join(slotList(oldTPM), ", ")),
@@ -485,7 +517,12 @@ func buildTPM(r TPMEnroll, v *luks.Volume, f probe.Facts) (*Plan, *luks.TPM2, er
 			Attempts:        1,
 			Expect:          Expect{Removed: ids},
 			PointOfNoReturn: true,
-		})
+		}
+		if len(mayRemove) > 0 {
+			wipe.ExceptRemovedBy = "enroll"
+			wipe.Description += " that systemd-cryptenroll did not already replace (skipped if none is left)"
+		}
+		p.Steps = append(p.Steps, wipe)
 	}
 	p.Proves = []string{
 		provesEnrollAuth,
@@ -493,6 +530,11 @@ func buildTPM(r TPMEnroll, v *luks.Volume, f probe.Facts) (*Plan, *luks.TPM2, er
 	}
 	p.NotProv = []string{
 		"that the PCRs will match at next boot; the first reboot is the real test, and the passphrase prompt is the fallback",
+	}
+	if mayText != "" {
+		p.NotProv = append(p.NotProv, fmt.Sprintf(
+			"that %s can be restored if a later step fails: systemd-cryptenroll replaces an old TPM2 slot with the same PCR policy itself, after unlocking the new slot with the new PIN, and that cannot be undone automatically (your passphrase or recovery key is not affected)",
+			mayText))
 	}
 	p.Warns = append(p.Warns, "wrong PIN entries count toward the TPM's dictionary-attack lockout")
 
@@ -545,6 +587,27 @@ func choosePCRs(r TPMEnroll, oldTPM []luks.Slot, f probe.Facts) ([]int, error) {
 		return nil, refuse("precondition", "no PCR binding; a TPM2 enrollment needs at least one PCR", "tpm enroll --pcrs ...")
 	}
 	return pcrs, nil
+}
+
+// Argon2id PIN hashing (--tpm2-with-pin=yes from systemd 262 on): left to
+// itself systemd-cryptenroll sizes the memory cost by the RAM of the
+// enrolling machine (up to half of it), and every boot pays that cost in
+// the initramfs. From argon2CapMinMem of RAM on it is capped at argon2MemCap;
+// smaller machines keep systemd's own (smaller) choice.
+const (
+	argon2MemCap    = "1G" // 1 GiB; keep the plan text in buildTPM in sync
+	argon2CapMinMem = 4 << 30
+)
+
+// slotsByID returns the slots of v with the given IDs, in v's order.
+func slotsByID(v *luks.Volume, ids []luks.SlotID) []luks.Slot {
+	var out []luks.Slot
+	for _, s := range v.Slots {
+		if slices.Contains(ids, s.ID) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // Minimum systemd versions of the RUNNING systemd-cryptenroll.

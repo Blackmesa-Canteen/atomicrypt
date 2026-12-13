@@ -20,21 +20,26 @@ type flow struct {
 	name  string
 	specs []sspec
 	req   plan.Request
+	// drift: PCR values changed since the old TPM2 enrollment, so
+	// systemd-cryptenroll replaces no old slot by itself and every step
+	// runs as planned (TestRunSystemdReplaces covers the other case).
+	drift bool
 }
 
 var flows = []flow{
-	{"passphrase typed", []sspec{pw(0), tpm(1, 0, 7, 14), rec(2)}, plan.PassphraseChange{}},
-	{"passphrase generated", []sspec{pw(0), tpm(1, 0, 7, 14)}, plan.PassphraseChange{Generate: true}},
-	{"recovery add", []sspec{pw(0), tpm(1, 7)}, plan.RecoveryAdd{}},
-	{"recovery replace", []sspec{pw(0), rec(1), fido(3)}, plan.RecoveryAdd{Replace: true}},
-	{"tpm first", []sspec{pw(0), rec(2)}, plan.TPMEnroll{}},
-	{"tpm re-enroll", []sspec{tpm(0, 0, 7, 14), pw(1), fido(2)}, plan.TPMEnroll{}},
-	{"tpm change pin", []sspec{pw(0), tpm(1, 7), tpm(3, 7)}, plan.TPMEnroll{ChangePIN: true}},
+	{"passphrase typed", []sspec{pw(0), tpm(1, 0, 7, 14), rec(2)}, plan.PassphraseChange{}, false},
+	{"passphrase generated", []sspec{pw(0), tpm(1, 0, 7, 14)}, plan.PassphraseChange{Generate: true}, false},
+	{"recovery add", []sspec{pw(0), tpm(1, 7)}, plan.RecoveryAdd{}, false},
+	{"recovery replace", []sspec{pw(0), rec(1), fido(3)}, plan.RecoveryAdd{Replace: true}, false},
+	{"tpm first", []sspec{pw(0), rec(2)}, plan.TPMEnroll{}, false},
+	{"tpm re-enroll", []sspec{tpm(0, 0, 7, 14), pw(1), fido(2)}, plan.TPMEnroll{}, true},
+	{"tpm change pin", []sspec{pw(0), tpm(1, 7), tpm(3, 7)}, plan.TPMEnroll{ChangePIN: true}, true},
 }
 
 func setup(t *testing.T, f flow) (*env, *plan.Plan) {
 	t.Helper()
 	d := newDisk(t, f.specs...)
+	d.pcrDrift = f.drift
 	return newEnv(t, d), build(t, f.req, d)
 }
 
@@ -164,7 +169,10 @@ func TestRunHappyPaths(t *testing.T) {
 	}
 }
 
-var auditRE = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ uuid=` + testUUID + ` op=[a-z-]+ step=[a-z-]+ action=[a-z0-9-]+ exit=-?\d+ argv="[^"]*"( error=".*")?$`)
+var (
+	auditRE     = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ uuid=` + testUUID + ` op=[a-z-]+ step=[a-z-]+ action=[a-z0-9-]+ exit=-?\d+ argv="[^"]*"( error=".*")?$`)
+	auditSkipRE = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ uuid=` + testUUID + ` op=[a-z-]+ step=[a-z-]+ action=[a-z0-9-]+ skipped="[^"]+"$`)
+)
 
 func checkAudit(t *testing.T, e *env, p *plan.Plan) {
 	t.Helper()
@@ -173,11 +181,12 @@ func checkAudit(t *testing.T, e *env, p *plan.Plan) {
 	if p.Steps[0].Action == plan.ActGenerateSecret {
 		gen = 1
 	}
-	if len(lines) != len(e.disk.calls)+gen {
-		t.Errorf("audit has %d lines for %d calls", len(lines), len(e.disk.calls))
+	skips := strings.Count(e.audit.String(), " skipped=")
+	if len(lines) != len(e.disk.calls)+gen+skips {
+		t.Errorf("audit has %d lines for %d calls and %d skipped steps", len(lines), len(e.disk.calls), skips)
 	}
 	for _, l := range lines {
-		if !auditRE.MatchString(l) {
+		if !auditRE.MatchString(l) && !auditSkipRE.MatchString(l) {
 			t.Errorf("bad audit line %q", l)
 		}
 		if strings.Contains(l, genSecret) {
@@ -713,13 +722,13 @@ func TestDiffMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := match(c, plan.Expect{Added: []luks.SlotKind{luks.KindTPM2}}, nil); err != nil {
+	if _, err := match(c, plan.Expect{Added: []luks.SlotKind{luks.KindTPM2}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if match(c, plan.Expect{Added: []luks.SlotKind{luks.KindPassword}}, nil) == nil {
+	if _, err := match(c, plan.Expect{Added: []luks.SlotKind{luks.KindPassword}}, nil); err == nil {
 		t.Error("wrong kind accepted")
 	}
-	if match(c, plan.Expect{Added: []luks.SlotKind{luks.KindTPM2}, AddedIDs: []luks.SlotID{5}}, nil) == nil {
+	if _, err := match(c, plan.Expect{Added: []luks.SlotKind{luks.KindTPM2}, AddedIDs: []luks.SlotID{5}}, nil); err == nil {
 		t.Error("wrong ID accepted")
 	}
 	// Untouched token changed -> diff error.

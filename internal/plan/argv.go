@@ -2,6 +2,7 @@ package plan
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -119,13 +120,18 @@ func argsKillSlot(dev, slot string) []string {
 
 // argsEnrollTPM2: "--tpm2-pcrlock=" (empty) disables automatic use of a
 // pcrlock policy; the option exists only since systemd 255, and older
-// versions have no pcrlock to pick up.
-func argsEnrollTPM2(dev string, pcrs []int, pinMode string, systemd int) []string {
+// versions have no pcrlock to pick up. argon2Mem, when non-empty, caps the
+// Argon2id memory of the PIN hash (--tpm2-argon2id-memory, systemd >= 262).
+func argsEnrollTPM2(dev string, pcrs []int, pinMode string, systemd int, argon2Mem string) []string {
 	args := []string{"--tpm2-device=auto", "--tpm2-pcrs=" + PCRString(pcrs)}
 	if systemd >= minSystemdPCRLock {
 		args = append(args, "--tpm2-pcrlock=")
 	}
-	return append(args, "--tpm2-public-key=", "--tpm2-with-pin="+pinMode, dev)
+	args = append(args, "--tpm2-public-key=", "--tpm2-with-pin="+pinMode)
+	if argon2Mem != "" {
+		args = append(args, "--tpm2-argon2id-memory="+argon2Mem)
+	}
+	return append(args, dev)
 }
 
 func argsVerifyTPM2(dev, token string) []string {
@@ -138,6 +144,82 @@ func argsWipe(dev string, slots []string) []string {
 
 func argsRecovery(dev string) []string {
 	return []string{"--recovery-key", dev}
+}
+
+// FormatSlotList renders slot IDs as "1,3" ("" for none), the format of the
+// resolved value under KeyRemoved.
+func FormatSlotList(ids []luks.SlotID) string {
+	s := make([]string, len(ids))
+	for i, id := range ids {
+		s[i] = slotArg(id)
+	}
+	return strings.Join(s, ",")
+}
+
+// ParseSlotList parses the output of FormatSlotList.
+func ParseSlotList(v string) ([]luks.SlotID, error) {
+	if v == "" {
+		return nil, nil
+	}
+	var out []luks.SlotID
+	for _, x := range strings.Split(v, ",") {
+		n, err := strconv.Atoi(x)
+		if err != nil || n < 0 || n > 31 {
+			return nil, fmt.Errorf("bad slot ID %q in %q", x, v)
+		}
+		out = append(out, luks.SlotID(n))
+	}
+	return out, nil
+}
+
+// ExceptRemoved returns st's argv and expected removals with the slots in
+// gone left out (Step.ExceptRemovedBy). skip is true when nothing is left to
+// remove. A step without ExceptRemovedBy, or an empty gone, is returned as is.
+func ExceptRemoved(st *Step, gone []luks.SlotID) (args []string, removed []luks.SlotID, skip bool, err error) {
+	if st.ExceptRemovedBy == "" || len(gone) == 0 {
+		return st.Cmd.Args, st.Expect.Removed, false, nil
+	}
+	if st.Action != ActWipeSlots {
+		return nil, nil, false, fmt.Errorf("%s cannot leave out slots removed by step %q", st.Action, st.ExceptRemovedBy)
+	}
+	keep := func(x string) bool {
+		return !slices.ContainsFunc(gone, func(g luks.SlotID) bool { return slotArg(g) == x })
+	}
+	n := 0
+	for _, a := range st.Cmd.Args {
+		v, ok := strings.CutPrefix(a, "--wipe-slot=")
+		if !ok {
+			args = append(args, a)
+			continue
+		}
+		n++
+		var left []string
+		for _, x := range strings.Split(v, ",") {
+			if keep(x) {
+				left = append(left, x)
+			}
+		}
+		if len(left) == 0 {
+			skip = true
+			continue
+		}
+		args = append(args, "--wipe-slot="+strings.Join(left, ","))
+	}
+	if n != 1 {
+		return nil, nil, false, fmt.Errorf("wipe-slots argv must contain exactly one --wipe-slot=, got %q", st.Cmd.Args)
+	}
+	for _, id := range st.Expect.Removed {
+		if !slices.Contains(gone, id) {
+			removed = append(removed, id)
+		}
+	}
+	if skip != (len(removed) == 0 && len(st.Expect.RemovedNew) == 0) {
+		return nil, nil, false, fmt.Errorf("step %q: --wipe-slot list and Expect disagree after leaving out %v", st.ID, gone)
+	}
+	if skip {
+		return nil, nil, true, nil
+	}
+	return args, removed, false, nil
 }
 
 // removalTargets extracts the slot arguments of kill and wipe argv.

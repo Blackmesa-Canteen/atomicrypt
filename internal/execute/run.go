@@ -57,6 +57,7 @@ type run struct {
 	last     *luks.Volume // last snapshot taken
 	done     []int        // completed mutating steps whose rollback is pending
 	pnr      string       // ID of the point-of-no-return step once it took effect
+	pnrWhy   string       // why reverting is impossible once pnr is set ("" = default text)
 	changed  bool         // a mutation of ours may have taken effect
 	journal  bool         // this run wrote (or tried to write) the intent record
 	secret   []byte
@@ -67,6 +68,7 @@ type stepStatus int
 
 const (
 	stepOK        stepStatus = iota
+	stepSkipped              // nothing left to do (ExceptRemovedBy); header verified unchanged
 	stepUnchanged            // failed, header unchanged: safe to roll back
 	stepUnknown              // header is in an unexpected state: stop, touch nothing
 )
@@ -122,12 +124,15 @@ func (e *Executor) Run(ctx context.Context, p *plan.Plan) Result {
 		}
 		switch status {
 		case stepOK:
-			if mutating(st.Action) && st.Rollback != nil {
+			// A step that became the point of no return by itself (an old
+			// slot replaced by systemd-cryptenroll) is never rolled back.
+			if mutating(st.Action) && st.Rollback != nil && r.pnr != st.ID {
 				r.done = append(r.done, i)
 			}
 			if st.PointOfNoReturn {
-				r.pnr = st.ID
+				r.pnr, r.pnrWhy = st.ID, ""
 			}
+		case stepSkipped:
 		case stepUnchanged:
 			return r.fail(i, aborted, err)
 		default:
@@ -191,9 +196,15 @@ func (r *run) step(ctx context.Context, idx int, st *plan.Step) (stepStatus, boo
 	if err := sameState(r.expected, pre); err != nil {
 		return stepUnknown, false, fmt.Errorf("I6: unexpected change before step %q (another tool?): %w", st.ID, err)
 	}
-	cmd, err := r.command(st)
+	cmd, exp, skip, err := r.command(st)
 	if err != nil {
 		return stepUnchanged, false, err
+	}
+	if skip {
+		why := fmt.Sprintf("step %s already removed slot(s) %s", st.ExceptRemovedBy, r.resolved[plan.PlaceholderKey(plan.KeyRemoved, st.ExceptRemovedBy)])
+		r.auditSkip(st, why)
+		r.e.UI.Info(fmt.Sprintf("skipping %q: nothing left to remove (%s)", st.ID, why))
+		return stepSkipped, false, nil
 	}
 	if mutating(st.Action) {
 		if err := r.writeIntent(r.intent(idx, st.ID)); err != nil {
@@ -241,39 +252,83 @@ func (r *run) step(ctx context.Context, idx int, st *plan.Step) (stepStatus, boo
 		return stepUnknown, false, err
 	}
 	c, err := diff(pre, post)
+	var gone []luks.SlotID
 	if err == nil {
-		err = match(c, st.Expect, r.resolved)
+		gone, err = match(c, exp, r.resolved)
 	}
 	if err != nil {
 		return stepUnknown, false, fmt.Errorf("I6: step %q left an unexpected state: %w", st.ID, err)
 	}
-	r.record(st, c, post)
+	r.record(st, c, gone, post)
 	return stepOK, false, nil
 }
 
-func (r *run) record(st *plan.Step, c change, post *luks.Volume) {
+func (r *run) record(st *plan.Step, c change, gone []luks.SlotID, post *luks.Volume) {
 	if len(c.added) == 1 {
 		r.resolved[plan.PlaceholderKey(plan.PHNewSlot, st.ID)] = strconv.Itoa(int(c.added[0].ID))
 	}
 	if len(c.addedTokens) == 1 {
 		r.resolved[plan.PlaceholderKey(plan.PHNewToken, st.ID)] = strconv.Itoa(c.addedTokens[0].ID)
 	}
+	if len(st.Expect.MayRemove) > 0 {
+		list := plan.FormatSlotList(gone)
+		r.resolved[plan.PlaceholderKey(plan.KeyRemoved, st.ID)] = list
+		if len(gone) > 0 {
+			// The old slot is gone for good: rolling this step back would
+			// remove the only replacement. This step is the point of no
+			// return.
+			r.pnr = st.ID
+			r.pnrWhy = fmt.Sprintf("not possible: systemd-cryptenroll already replaced old slot(s) %s in step %q", list, st.ID)
+			r.e.UI.Info(fmt.Sprintf("systemd-cryptenroll replaced the old TPM2 slot %s with the new one itself", list))
+		}
+	}
 	r.expected = post
 }
 
-func (r *run) command(st *plan.Step) (runner.Cmd, error) {
-	args, err := plan.ResolveArgs(st.Cmd.Args, r.resolved)
-	if err != nil {
-		return runner.Cmd{}, err
+// effective returns the argv and expectation st runs with, leaving out what
+// the step named by st.ExceptRemovedBy removed. known is false when that
+// step has not run yet; skip is true when nothing is left to do.
+func (r *run) effective(st *plan.Step) (args []string, exp plan.Expect, skip, known bool, err error) {
+	exp = st.Expect
+	if st.ExceptRemovedBy == "" {
+		return st.Cmd.Args, exp, false, true, nil
 	}
-	cmd := runner.Cmd{Path: st.Cmd.Path, Args: args, Stdin: st.Cmd.Stdin}
+	v, ok := r.resolved[plan.PlaceholderKey(plan.KeyRemoved, st.ExceptRemovedBy)]
+	if !ok {
+		return st.Cmd.Args, exp, false, false, nil
+	}
+	gone, err := plan.ParseSlotList(v)
+	if err != nil {
+		return nil, exp, false, true, err
+	}
+	args, exp.Removed, skip, err = plan.ExceptRemoved(st, gone)
+	return args, exp, skip, true, err
+}
+
+// command returns the command st runs and the change it must cause; skip
+// means there is nothing left to do (Step.ExceptRemovedBy).
+func (r *run) command(st *plan.Step) (cmd runner.Cmd, exp plan.Expect, skip bool, err error) {
+	raw, exp, skip, known, err := r.effective(st)
+	switch {
+	case err != nil:
+		return runner.Cmd{}, exp, false, err
+	case !known:
+		return runner.Cmd{}, exp, false, fmt.Errorf("step %q depends on step %q, which has not run", st.ID, st.ExceptRemovedBy)
+	case skip:
+		return runner.Cmd{}, exp, true, nil
+	}
+	args, err := plan.ResolveArgs(raw, r.resolved)
+	if err != nil {
+		return runner.Cmd{}, exp, false, err
+	}
+	cmd = runner.Cmd{Path: st.Cmd.Path, Args: args, Stdin: st.Cmd.Stdin}
 	if st.UsesSecret {
 		if len(r.secret) == 0 {
-			return runner.Cmd{}, errors.New("no generated secret available")
+			return runner.Cmd{}, exp, false, errors.New("no generated secret available")
 		}
 		cmd.Secret = r.secret
 	}
-	return cmd, nil
+	return cmd, exp, false, nil
 }
 
 // writeIntent writes the intent record and remembers that this run owns it.
@@ -316,7 +371,7 @@ func (r *run) rollback(i int) error {
 	if err := sameState(r.expected, pre); err != nil {
 		return fmt.Errorf("I6: unexpected change before rollback: %w", err)
 	}
-	cmd, err := r.command(rb)
+	cmd, exp, _, err := r.command(rb)
 	if err != nil {
 		return err
 	}
@@ -341,7 +396,7 @@ func (r *run) rollback(i int) error {
 	}
 	c, derr := diff(pre, post)
 	if derr == nil {
-		derr = match(c, rb.Expect, r.resolved)
+		_, derr = match(c, exp, r.resolved)
 	}
 	if derr != nil {
 		if err == nil && res.ExitCode != 0 {
@@ -393,8 +448,18 @@ func (r *run) intent(idx int, stepID string) Intent {
 	}
 	var finish []string
 	for i := idx; i < len(r.p.Steps); i++ {
-		if st := &r.p.Steps[i]; st.Cmd.Path != "" {
-			finish = append(finish, r.render(st.Cmd))
+		st := &r.p.Steps[i]
+		if st.Cmd.Path == "" {
+			continue
+		}
+		args, _, skip, known, err := r.effective(st)
+		switch {
+		case err != nil || !known:
+			finish = append(finish, fmt.Sprintf("(leaving out slots that step %s already removed) %s", st.ExceptRemovedBy, r.render(st.Cmd)))
+		case !skip:
+			c := st.Cmd
+			c.Args = args
+			finish = append(finish, r.render(c))
 		}
 	}
 	if len(finish) == 0 {
@@ -403,7 +468,10 @@ func (r *run) intent(idx int, stepID string) Intent {
 		in.FinishCmd = strings.Join(finish, " && ")
 	}
 	if r.pnr != "" {
-		in.RevertCmd = fmt.Sprintf("not possible: step %q already removed the old unlock method", r.pnr)
+		in.RevertCmd = r.pnrWhy
+		if in.RevertCmd == "" {
+			in.RevertCmd = fmt.Sprintf("not possible: step %q already removed the old unlock method", r.pnr)
+		}
 		return in
 	}
 	var revert []string
@@ -413,7 +481,12 @@ func (r *run) intent(idx int, stepID string) Intent {
 	}
 	if cur != nil && cur.Rollback != nil {
 		// The step about to run may complete before a crash.
-		revert = append(revert, "if step "+stepID+" completed: "+r.render(cur.Rollback.Cmd))
+		cond := "if step " + stepID + " completed"
+		if may := cur.Expect.MayRemove; len(may) > 0 {
+			// If it also replaced an old slot, nothing can bring that back.
+			cond += " and old slot(s) " + plan.FormatSlotList(may) + " all still exist (else not possible)"
+		}
+		revert = append(revert, cond+": "+r.render(cur.Rollback.Cmd))
 	}
 	for j := len(r.done) - 1; j >= 0; j-- {
 		if rb := r.p.Steps[r.done[j]].Rollback; rb != nil {
@@ -452,6 +525,16 @@ func shellQuote(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// auditSkip records a step that had nothing left to do.
+func (r *run) auditSkip(st *plan.Step, why string) {
+	if r.e.Audit == nil {
+		return
+	}
+	line := fmt.Sprintf("%s uuid=%s op=%s step=%s action=%s skipped=%q",
+		r.now().UTC().Format(time.RFC3339), r.p.UUID, r.p.Op, st.ID, st.Action, why)
+	_, _ = io.WriteString(r.e.Audit, line+"\n")
 }
 
 // audit appends one line per command attempt. It never logs Cmd.Secret.

@@ -37,6 +37,9 @@ func Simulate(p *Plan) (luks.Volume, error) {
 	if ids := sortedKeys(s.unverified); len(ids) > 0 {
 		return luks.Volume{}, fmt.Errorf("I3: slot added by step %q is never verified", ids[0])
 	}
+	if ids := sortedKeys(s.maybeGone); len(ids) > 0 {
+		return luks.Volume{}, fmt.Errorf("slot %d may or may not be removed by step %q: the end state would depend on systemd; a later step must wipe it", ids[0], s.maybeGone[ids[0]])
+	}
 	return s.volume(&p.Before), nil
 }
 
@@ -56,26 +59,33 @@ type sim struct {
 	anyProven  bool
 	unverified map[string]bool
 	stepIDs    map[string]bool
-	generated  bool
-	pnr        bool
-	tpmTries   int
-	nextSlot   luks.SlotID
-	nextToken  int
+	// maybeGone: pre-existing slots an earlier step may have removed
+	// (Expect.MayRemove) -> that step's ID. They stay in slots, so every
+	// invariant is checked both with and without them.
+	maybeGone   map[luks.SlotID]string
+	mayRemovers map[string]bool // steps with Expect.MayRemove
+	generated   bool
+	pnr         bool
+	tpmTries    int
+	nextSlot    luks.SlotID
+	nextToken   int
 }
 
 func newSim(v *luks.Volume) *sim {
 	s := &sim{
-		slots:      map[luks.SlotID]luks.Slot{},
-		tokens:     map[int]luks.Token{},
-		original:   map[luks.SlotID]bool{},
-		values:     map[string]string{},
-		newSlot:    map[string]luks.SlotID{},
-		addedKind:  map[string]luks.SlotKind{},
-		proven:     map[luks.SlotID]bool{},
-		unverified: map[string]bool{},
-		stepIDs:    map[string]bool{},
-		nextSlot:   PlaceholderBase,
-		nextToken:  tokenPlaceholderBase,
+		slots:       map[luks.SlotID]luks.Slot{},
+		tokens:      map[int]luks.Token{},
+		original:    map[luks.SlotID]bool{},
+		values:      map[string]string{},
+		newSlot:     map[string]luks.SlotID{},
+		addedKind:   map[string]luks.SlotKind{},
+		proven:      map[luks.SlotID]bool{},
+		unverified:  map[string]bool{},
+		stepIDs:     map[string]bool{},
+		maybeGone:   map[luks.SlotID]string{},
+		mayRemovers: map[string]bool{},
+		nextSlot:    PlaceholderBase,
+		nextToken:   tokenPlaceholderBase,
 	}
 	for _, sl := range v.Slots {
 		sl.Token = nil // re-linked in volume()
@@ -130,13 +140,20 @@ func (s *sim) step(p *Plan, st *Step) error {
 	}
 	e := st.Expect
 	removes := len(e.Removed)+len(e.RemovedNew) > 0
+	mays := len(e.MayRemove) > 0
+	if mays && st.Action != ActEnrollTPM2 {
+		return fmt.Errorf("%s cannot remove a slot by itself; only enroll-tpm2 has Expect.MayRemove", st.Action)
+	}
+	if st.ExceptRemovedBy != "" && st.Action != ActWipeSlots {
+		return fmt.Errorf("%s cannot leave out slots removed by an earlier step; only wipe-slots has ExceptRemovedBy", st.Action)
+	}
 
 	if st.Action == ActGenerateSecret {
 		if s.generated {
 			return errors.New("more than one generate-secret step")
 		}
 		s.generated = true
-		if st.Cmd.Path != "" || len(e.Added) > 0 || removes || st.Rollback != nil || st.PointOfNoReturn || st.ProvesHuman || st.UsesSecret {
+		if st.Cmd.Path != "" || len(e.Added) > 0 || removes || mays || st.Rollback != nil || st.PointOfNoReturn || st.ProvesHuman || st.UsesSecret {
 			return errors.New("generate-secret must not run a command or change slots")
 		}
 		return nil
@@ -152,7 +169,7 @@ func (s *sim) step(p *Plan, st *Step) error {
 
 	switch st.Action {
 	case ActProveHuman, ActVerifySlot, ActVerifyTPM2:
-		if len(e.Added) > 0 || removes || st.Rollback != nil || st.PointOfNoReturn {
+		if len(e.Added) > 0 || removes || mays || st.Rollback != nil || st.PointOfNoReturn {
 			return errors.New("prove/verify steps must not change slots")
 		}
 		if !hasArg(args, "--test-passphrase") || !hasArg(args, "--tries=1") {
@@ -243,7 +260,22 @@ func (s *sim) step(p *Plan, st *Step) error {
 		if err := s.checkTargets(st.Action, args, ids); err != nil {
 			return err
 		}
+		if err := s.checkExcept(st, ids); err != nil {
+			return err
+		}
 		if err := s.remove(st, ids); err != nil {
+			return err
+		}
+	} else if st.ExceptRemovedBy != "" {
+		return errors.New("ExceptRemovedBy on a step that removes nothing")
+	}
+
+	// Possible removal by the tool itself (I3, I4, I6), checked before the
+	// addition: systemd-cryptenroll unlocks the new slot with the new PIN
+	// before it wipes the old one, so only slots of EARLIER steps must be
+	// verified by then.
+	if mays {
+		if err := s.mayRemove(st, args); err != nil {
 			return err
 		}
 	}
@@ -398,6 +430,96 @@ func (s *sim) checkTargets(a Action, args []string, ids []luks.SlotID) error {
 	return nil
 }
 
+// checkExcept requires a step that removes a slot an earlier step may already
+// have removed to leave it out at run time (ExceptRemovedBy), so it never
+// targets a missing slot, and the filtered argv to still match Expect.
+func (s *sim) checkExcept(st *Step, ids []luks.SlotID) error {
+	if by := st.ExceptRemovedBy; by != "" && !s.mayRemovers[by] {
+		return fmt.Errorf("ExceptRemovedBy %q is not an earlier step with Expect.MayRemove", by)
+	}
+	var gone []luks.SlotID
+	for _, id := range ids {
+		by, ok := s.maybeGone[id]
+		if !ok {
+			continue
+		}
+		if st.ExceptRemovedBy != by {
+			return fmt.Errorf("I6: slot %d may already be removed by step %q; the step must leave it out then (ExceptRemovedBy)", id, by)
+		}
+		gone = append(gone, id)
+	}
+	// At run time at most one of them is gone.
+	for _, g := range gone {
+		args, removed, skip, err := ExceptRemoved(st, []luks.SlotID{g})
+		if err != nil {
+			return err
+		}
+		if skip {
+			continue
+		}
+		rargs, err := ResolveArgs(args, s.values)
+		if err != nil {
+			return err
+		}
+		e := st.Expect
+		e.Removed = removed
+		rids, err := s.resolveRemoval(e)
+		if err != nil {
+			return err
+		}
+		if err := s.checkTargets(st.Action, rargs, rids); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mayRemove records the slots st may remove by itself (Expect.MayRemove).
+// They must be pre-existing, unshared TPM2 slots; a human slot never.
+func (s *sim) mayRemove(st *Step, args []string) error {
+	pin := false
+	for _, a := range args {
+		pin = pin || a == "--tpm2-with-pin=yes" || a == "--tpm2-with-pin=direct"
+	}
+	if !pin {
+		return errors.New("Expect.MayRemove needs --tpm2-with-pin=yes or direct (without a PIN systemd-cryptenroll does not replace a slot)")
+	}
+	ids := slices.Clone(st.Expect.MayRemove)
+	slices.Sort(ids)
+	if len(slices.Compact(slices.Clone(ids))) != len(ids) {
+		return errors.New("Expect.MayRemove lists a slot twice")
+	}
+	for _, id := range ids {
+		sl, ok := s.slots[id]
+		switch {
+		case !ok:
+			return fmt.Errorf("may remove slot %d, which does not exist", id)
+		case sl.Human():
+			return fmt.Errorf("I4: may remove human slot %d; only an old TPM2 slot may be replaced by systemd-cryptenroll", id)
+		case sl.Kind != luks.KindTPM2:
+			return fmt.Errorf("I6: may remove slot %d (%s); only an old TPM2 slot may be replaced by systemd-cryptenroll", id, sl.Kind)
+		case sl.Shared:
+			return fmt.Errorf("I6: may remove slot %d, which is shared by several tokens", id)
+		case !s.original[id]:
+			return fmt.Errorf("may remove slot %d, which was added in this run", id)
+		}
+		if by, dup := s.maybeGone[id]; dup {
+			return fmt.Errorf("slot %d may already be removed by step %q", id, by)
+		}
+	}
+	if len(s.unverified) > 0 {
+		return fmt.Errorf("I3: may remove slots before the new slot of step %q is verified", sortedKeys(s.unverified)[0])
+	}
+	if !s.anyProven {
+		return errors.New("I4: may remove a slot before any human secret was proven in this run")
+	}
+	for _, id := range ids {
+		s.maybeGone[id] = st.ID
+	}
+	s.mayRemovers[st.ID] = true
+	return nil
+}
+
 // remove applies a removal by a main (non-rollback) step.
 func (s *sim) remove(st *Step, ids []luks.SlotID) error {
 	humanRemoved := false
@@ -440,6 +562,7 @@ func (s *sim) remove(st *Step, ids []luks.SlotID) error {
 	for _, id := range ids {
 		delete(s.slots, id)
 		delete(s.proven, id)
+		delete(s.maybeGone, id)
 		for tid, t := range s.tokens {
 			t.Keyslots = slices.DeleteFunc(t.Keyslots, func(k luks.SlotID) bool { return k == id })
 			if len(t.Keyslots) == 0 {
@@ -493,10 +616,10 @@ func (s *sim) checkRollback(p *Plan, st *Step) error {
 		return fmt.Errorf("action %s cannot roll back", rb.Action)
 	}
 	e := rb.Expect
-	if len(e.Added) > 0 || len(e.Removed) > 0 || !slices.Equal(e.RemovedNew, []string{st.ID}) {
+	if len(e.Added) > 0 || len(e.Removed) > 0 || len(e.MayRemove) > 0 || !slices.Equal(e.RemovedNew, []string{st.ID}) {
 		return errors.New("must remove exactly the slot its step added")
 	}
-	if rb.Rollback != nil || rb.PointOfNoReturn || rb.ProvesHuman || rb.UsesSecret || rb.Attempts < 1 || len(rb.Cmd.Secret) > 0 {
+	if rb.ExceptRemovedBy != "" || rb.Rollback != nil || rb.PointOfNoReturn || rb.ProvesHuman || rb.UsesSecret || rb.Attempts < 1 || len(rb.Cmd.Secret) > 0 {
 		return errors.New("malformed rollback step")
 	}
 	tmp := &sim{generated: s.generated}

@@ -14,15 +14,15 @@ Key slots after (expected):
 Slots marked NEW get their number when the step runs.
 
 Steps:
-  1. enroll TPM2+PIN bound to PCRs 7 (PIN mode yes)
+  1. enroll TPM2+PIN bound to PCRs 7 (PIN mode yes); systemd-cryptenroll may itself replace old TPM2 slot 1 (same PCR policy) after unlocking the new slot with the new PIN
        $ /usr/bin/systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 --tpm2-pcrlock= --tpm2-public-key= --tpm2-with-pin=yes /dev/test
        prompt: your CURRENT disk passphrase or recovery key (not the TPM PIN), then the NEW TPM PIN twice
-       if a later step fails: remove the new TPM2 slot
+       if a later step fails: remove the new TPM2 slot (only if systemd-cryptenroll did not replace an old one)
   2. verify the new TPM2 slot unlocks with the new PIN (at most 2 tries)
        $ /usr/sbin/cryptsetup open --test-passphrase --tries=1 --token-only --token-id '<token added by step enroll>' /dev/test
        prompt: the NEW TPM PIN (wrong PINs count toward TPM lockout)
        up to 2 attempts
-  3. remove the old TPM2 slot(s) 1
+  3. remove the old TPM2 slot(s) 1 that systemd-cryptenroll did not already replace (skipped if none is left)
        $ /usr/bin/systemd-cryptenroll --wipe-slot=1 /dev/test
        *** POINT OF NO RETURN: once this step succeeds the old unlock method is gone and automatic rollback stops. ***
 
@@ -32,6 +32,7 @@ This plan proves:
 
 This plan does NOT prove:
   - that the PCRs will match at next boot; the first reboot is the real test, and the passphrase prompt is the fallback
+  - that old TPM2 slot 1 can be restored if a later step fails: systemd-cryptenroll replaces an old TPM2 slot with the same PCR policy itself, after unlocking the new slot with the new PIN, and that cannot be undone automatically (your passphrase or recovery key is not affected)
 
 Warnings:
   - could not tell whether this is the root volume
