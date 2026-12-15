@@ -27,7 +27,13 @@ SERIAL_PORT=${ATOMICRYPT_LAB_SERIAL_PORT:-4555}
 SSH_PORT=${ATOMICRYPT_LAB_SSH_PORT:-2222}
 # Prefer a local, checksum-verified netinst ISO (network --location installs
 # are fragile on flaky mirrors); fall back to the online install tree.
-ISO=${ATOMICRYPT_LAB_ISO:-$(ls "$STATE"/Fedora-Everything-netinst-x86_64-"$RELEASE"-*.iso 2>/dev/null | tail -1)}
+# A glob, not `ls | tail`: with no ISO, ls fails and pipefail + set -e would
+# end the script silently, before the help or the fallback.
+latest_iso() {
+    local isos=("$STATE"/Fedora-Everything-netinst-x86_64-"$RELEASE"-*.iso)
+    if [[ -e ${isos[0]} ]]; then printf '%s\n' "${isos[${#isos[@]}-1]}"; fi
+}
+ISO=${ATOMICRYPT_LAB_ISO:-$(latest_iso)}
 LOCATION=${ISO:-"https://dl.fedoraproject.org/pub/fedora/linux/releases/$RELEASE/Everything/x86_64/os/"}
 VIRSH=(virsh --connect qemu:///session)
 HERE=$(cd "$(dirname "$0")" && pwd)
