@@ -286,7 +286,6 @@ def g_pass_generated(old):
 @gate("recovery add (key shown by systemd, typed back)")
 def g_recovery(current):
     holder = {}
-    modhex = r"([cbdefghijklnrtuv]{8}(?:-[cbdefghijklnrtuv]{8}){7})"
 
     def grab(match):
         holder["key"] = match.group(1)

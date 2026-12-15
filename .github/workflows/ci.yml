@@ -65,7 +65,8 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
-    # Unprivileged: tests use LUKS2 file images and swtpm via an explicit TCTI.
+    # Unprivileged: tests use LUKS2 file images. swtpm and tpm2-tools are
+    # installed for the swtpm enrollment tests planned in design §8.
     # If the fedora:45 image is unavailable, switch to fedora:latest.
     container:
       image: fedora:45

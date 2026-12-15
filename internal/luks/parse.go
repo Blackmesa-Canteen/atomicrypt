@@ -11,9 +11,6 @@ import (
 	"strconv"
 )
 
-// ErrNotImplemented marks contract stubs that are still being implemented.
-var ErrNotImplemented = errors.New("not implemented")
-
 // maxSlots is the number of LUKS2 keyslots (IDs 0..31).
 const maxSlots = 32
 

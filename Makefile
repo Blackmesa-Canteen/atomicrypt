@@ -13,8 +13,9 @@ test:
 lint:
 	golangci-lint run
 
-# Uses file images and swtpm only; never touches real disks. Needs
-# cryptsetup, systemd-cryptsetup, swtpm, swtpm-tools, tpm2-tools.
+# Uses LUKS2 file images only; never touches real disks. Needs cryptsetup
+# and systemd-cryptsetup (swtpm and tpm2-tools only for the TPM tests
+# planned in design §8).
 integration:
 	go test -tags integration ./test/integration/...
 
