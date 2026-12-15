@@ -84,7 +84,8 @@ func WriteKeyfile(path string, key []byte) error {
 }
 
 // RemoveKeyfile deletes the key file and, when removeDir is set, its
-// directory if it is now empty. Both are fsynced away.
+// directory if it is now empty. Each removal is made durable by fsyncing
+// the parent directory. A missing key file is not an error.
 func RemoveKeyfile(path string, removeDir bool) error {
 	dir := filepath.Dir(path)
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {

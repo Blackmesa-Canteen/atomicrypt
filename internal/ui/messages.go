@@ -1,7 +1,8 @@
 package ui
 
-// All user-facing strings live in this file so a later translation only has
-// to touch one place. Strings with %-verbs are used with fmt.
+// User-facing strings live in this file, cli_messages.go and dashboard.go, so
+// a later translation only has to touch those. Strings with %-verbs are used
+// with fmt.
 
 const (
 	msgBannerTitle  = "NEXT PROMPT"

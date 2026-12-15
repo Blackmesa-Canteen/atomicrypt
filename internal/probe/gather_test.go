@@ -240,7 +240,8 @@ func TestLockoutFormats(t *testing.T) {
 		t.Fatalf("yaml layout: %+v", l)
 	}
 
-	// MAX_AUTH_FAIL only in properties-fixed; counter in variable.
+	// TPM2_PT_MAX_AUTH_FAIL only in properties-fixed, the counter only in
+	// properties-variable.
 	g = &gatherer{ctx: context.Background(), r: &fakeRunner{answers: map[string]runner.Result{
 		runner.Tpm2Getcap + " properties-variable": out("lockoutCounter: 1\n"),
 		runner.Tpm2Getcap + " properties-fixed":    out("TPM2_PT_MAX_AUTH_FAIL: 0x20\n"),

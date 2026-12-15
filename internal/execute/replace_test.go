@@ -160,9 +160,9 @@ func TestRunSystemdReplaces(t *testing.T) {
 	})
 
 	t.Run("enroll removes a slot it may not", func(t *testing.T) {
-		// New PCRs differ: systemd cannot match the old slot, so its
-		// disappearance is someone else's doing (the VM symptom without
-		// MayRemove).
+		// The new PCRs differ, so systemd cannot have matched the old
+		// slot: its disappearance is someone else's doing, and this step
+		// has no MayRemove to allow it.
 		d := newDisk(t, pw(0), tpm(1, 7))
 		e := newEnv(t, d)
 		p := build(t, plan.TPMEnroll{PCRs: []int{0, 7}}, d)

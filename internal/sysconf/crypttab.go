@@ -113,7 +113,7 @@ type Target struct {
 	Mapper string // active mapper name ("" = not open)
 	// Same reports whether path names the target block device (following
 	// /dev/disk/by-* symlinks). A path that does not exist is not the
-	// target: the target is present.
+	// target, since the target itself exists.
 	Same func(path string) (bool, error)
 }
 
@@ -124,8 +124,8 @@ type Decision struct {
 	Match  *CrypttabLine  // the matching line (case B)
 	Lines  []CrypttabLine // lines to show the user (the reason for C, or the match)
 	Reason string         // why case C
-	// NoNofail: case B and the line has no nofail option, so boot waits for
-	// the disk when it is absent.
+	// NoNofail is set in case B when the matching line lacks nofail, so
+	// boot waits for the disk if it is absent.
 	NoNofail bool
 }
 
@@ -285,7 +285,7 @@ func AppendText(existing []byte, add string) []byte {
 	return append(out, add...)
 }
 
-// FstabMountsMapper reports whether an fstab line's device field is
+// FstabMountsMapper reports whether any fstab line's device field is
 // /dev/mapper/<name>.
 func FstabMountsMapper(data []byte, name string) bool {
 	want := "/dev/mapper/" + name

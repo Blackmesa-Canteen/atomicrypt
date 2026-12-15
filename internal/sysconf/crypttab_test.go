@@ -8,7 +8,7 @@ import (
 
 const tUUID = "0b7c1d6e-1111-2222-3333-444455556666"
 
-// fakeLinks resolves paths the way /dev/disk/by-* symlinks would: every
+// target returns a Target whose Same fakes /dev/disk/by-* resolution: every
 // path in same names the target, paths in errs cannot be inspected,
 // anything else is another (or a missing) device.
 func target(mapper string, same []string, errs ...string) Target {

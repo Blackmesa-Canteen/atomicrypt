@@ -7,8 +7,8 @@
 #
 #   create    network-install the VM via kickstart (UEFI Secure Boot, vTPM 2.0,
 #             20G system disk + 2G data disk, both thin-provisioned)
-#   start     boot it (answers the LUKS prompt on the serial console: use
-#             `unlock` from another shell, or scripts in test/e2e)
+#   start     boot it; the LUKS prompt waits on the serial console
+#             (127.0.0.1:$SERIAL_PORT), answered by test/e2e/e2e.py
 #   ssh       ssh into the VM as root (localhost:$SSH_PORT)
 #   save TAG / restore TAG   copy disks, UEFI vars and vTPM state (VM shut off)
 #   stop      graceful shutdown;  kill = hard power-off

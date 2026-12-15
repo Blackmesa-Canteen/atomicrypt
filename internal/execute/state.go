@@ -10,9 +10,10 @@ import (
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/plan"
 )
 
-// slotSig / tokenSig are the comparable parts of the header. FileBacked is
-// ignored: it comes from probe, not from the header. The fingerprints make a
-// slot or token that another tool replaced in place (same ID) a change.
+// slotSig and tokenSig are the parts of a slot or token that sameState and
+// diff compare. FileBacked is left out because it is not in the header.
+// Fingerprint makes a slot or token that another tool replaced in place
+// (same ID) count as a change.
 type slotSig struct {
 	Kind        luks.SlotKind
 	Shared      bool
@@ -48,6 +49,7 @@ func tokenSigs(v *luks.Volume) map[int]tokenSig {
 		var tp *luks.TPM2
 		if t.TPM2 != nil {
 			c := *t.TPM2
+			// reflect.DeepEqual treats nil and empty slices as different.
 			if len(c.PCRs) == 0 {
 				c.PCRs = nil
 			}

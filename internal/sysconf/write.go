@@ -67,8 +67,8 @@ func BackupName(path string, now time.Time) string {
 type AppendResult struct {
 	Backup  string // backup of the old file ("" when there was none)
 	Created bool   // the file did not exist before
-	// Warning: the new content is in place, but fsyncing the directory or
-	// relabelling (restorecon) failed.
+	// Warning is set when the new content is in place but fsyncing the
+	// directory or relabelling (restorecon) failed.
 	Warning error
 }
 

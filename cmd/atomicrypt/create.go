@@ -166,7 +166,7 @@ func (a *app) datadiskCreate(ctx context.Context, dev string, o createOpts) erro
 	case err != nil:
 		return err
 	}
-	// Never skipped, not even by --yes.
+	// The typed serial/size confirmation is never skipped, not even by --yes.
 	ok, err := a.ui.ConfirmDevice(ctx, dev, p.Create)
 	if err != nil {
 		return failed(err)

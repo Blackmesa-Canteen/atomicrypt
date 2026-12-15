@@ -68,7 +68,7 @@ func (a *app) rootCommand() *cobra.Command {
 				return nil
 			}
 			if !cmd.HasParent() && !a.wantDashboard() {
-				return nil // only prints the help
+				return nil // root RunE only prints the help: no checks needed
 			}
 			return a.startup(cmd)
 		},

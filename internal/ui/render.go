@@ -256,8 +256,9 @@ func (u *UI) RenderStatus(r status.Report) {
 
 // RenderVolumeStatus prints the part of the status report that concerns
 // volume i (the dashboard's detail pane): its slot table, the findings for
-// it and the system-wide ones (an intent record always), then the system
-// facts and deployments. The sections are the same as in RenderStatus.
+// it and the system-wide ones (an intent-record finding is always shown,
+// whatever its device), then the system facts and deployments. The sections
+// are the same as in RenderStatus.
 func (u *UI) RenderVolumeStatus(r status.Report, i int) {
 	sv := r.Volumes[i]
 	u.statusVolume(sv)

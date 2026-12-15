@@ -24,8 +24,8 @@ func (j FileJournal) path() string {
 	return j.Path
 }
 
-// Write stores in durably: temp file (0600) in the same directory, fsync,
-// rename over the record, fsync the directory.
+// Write stores the intent durably: temp file (0600) in the same directory,
+// fsync, rename over the record, fsync the directory.
 func (j FileJournal) Write(in Intent) (err error) {
 	path := j.path()
 	dir := filepath.Dir(path)

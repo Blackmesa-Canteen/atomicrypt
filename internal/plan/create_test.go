@@ -24,8 +24,8 @@ func diskTarget(n probe.BlockDev) probe.CreateTarget {
 	return probe.CreateTarget{ID: "b:" + n.MajMin, Found: true, Node: n, Roots: []probe.BlockDev{n}, ByID: []string{"ata-Disk_500_S123ABC"}}
 }
 
-// partTarget is the blank second partition of a GPT disk whose first
-// partition is siblings[0] (and further siblings).
+// partTarget is the blank partition /dev/sdx2 of a GPT disk; siblings are
+// the disk's other partitions, listed before it.
 func partTarget(siblings ...probe.BlockDev) probe.CreateTarget {
 	part := probe.BlockDev{Name: "sdx2", Path: "/dev/sdx2", MajMin: "8:18", Type: "part", Size: 100 << 30, PTType: "gpt"}
 	disk := blankDisk()
@@ -430,7 +430,8 @@ func genCreate(t *rapid.T) (r DataDiskCreate, ok bool) {
 			}
 		})
 	}
-	// The root tree must show the target as gathered.
+	// Copy the mutated node into its disk's tree in Roots, as the probe
+	// would report it.
 	if !isPart {
 		tg.Roots[0] = *n
 	} else {

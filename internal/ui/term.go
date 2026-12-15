@@ -101,9 +101,9 @@ func readLine(r io.Reader) (string, error) {
 	}
 }
 
-// readHidden reads a secret line without echo. On a terminal it uses raw
-// no-echo mode and honours ctx; otherwise it reads a plain line. The caller
-// zeroes the result.
+// readHidden reads a secret line without echo. On a terminal it uses
+// term.ReadPassword (line mode, echo off) and honours ctx; otherwise it
+// reads a plain line. The caller zeroes the result.
 func readHidden(ctx context.Context, in *os.File) ([]byte, error) {
 	if !IsTerminal(in) {
 		var line []byte

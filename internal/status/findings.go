@@ -17,7 +17,7 @@ import (
 // Severity orders findings; the text form never relies on colour.
 type Severity string
 
-// Severities.
+// Severities, from least to most serious.
 const (
 	Info Severity = "info"
 	Warn Severity = "warning"

@@ -67,8 +67,8 @@ func vconsoleLayout(name string) layout {
 }
 
 // desktopLayout normalizes the X11 layout list and variants from localectl.
-// The first layout is the default and is used for the comparison; the
-// family requires every configured layout to be in it.
+// Only the first (default) layout is compared with the boot keymap, but the
+// result counts as latin only if every configured layout and variant is.
 func desktopLayout(layouts, variants string) (layout, bool) {
 	ls := strings.Split(strings.TrimSpace(layouts), ",")
 	if ls[0] == "" {
@@ -161,9 +161,11 @@ const keymapHint = "test typing the passphrase at the boot prompt and then confi
 	"rpm-ostree initramfs-etc --track=/etc/vconsole.conf on Fedora Atomic, dracut -f elsewhere)"
 
 // checkKeymap applies I5's keymap rule. Generated secrets use only letters
-// that sit on the same keys in QWERTY, QWERTZ and AZERTY, so they are
-// refused only when a side is unknown or outside those families and the
-// layouts differ; typed passphrases get a warning whenever they differ.
+// that sit on the same keys in QWERTY, QWERTZ and AZERTY, so, unless the
+// user confirmed, they are refused only when the desktop layout or a boot
+// keymap is unknown, or the two differ and one is outside those families.
+// Typed passphrases are never refused; they get a warning whenever the
+// layouts differ or one is unknown.
 func checkKeymap(f probe.Facts, generated, confirmed bool) (warns []string, ref *Refusal) {
 	dk, dkKnown := desktopLayout(f.DesktopKeymap, f.DesktopVariant)
 	seen := map[string]bool{}

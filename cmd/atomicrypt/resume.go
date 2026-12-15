@@ -31,7 +31,8 @@ func (a *app) resumeCmd() *cobra.Command {
 // key slots, and with clearRec remove the record after confirmation.
 func (a *app) resume(ctx context.Context, clearRec bool) error {
 	if clearRec {
-		// Removing the record is a mutation: same guards as other writers.
+		// Removing the record is a mutation: harden and take the run lock as
+		// guard does, but without guard's refusal when a record exists.
 		warns, err := secret.Harden()
 		if err != nil {
 			return failed(fmt.Errorf(ui.MsgHardenFail, err))

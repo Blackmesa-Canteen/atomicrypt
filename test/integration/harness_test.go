@@ -109,8 +109,8 @@ func newImage(t *testing.T, pass string) string {
 	return img
 }
 
-// addPass adds a second passphrase using an existing one (no newline: the
-// key is the exact byte string).
+// addPass adds passphrase nw in slot, unlocking with existing (the slot 0
+// passphrase). Neither key gets a trailing newline.
 func addPass(t *testing.T, img, existing, nw string, slot int) {
 	t.Helper()
 	kf := filepath.Join(t.TempDir(), "new.key")
@@ -128,8 +128,6 @@ func unlocks(img, pass string) bool {
 	return cmd.Run() == nil
 }
 
-// slotKinds returns slot id -> token type ("" for plain passphrases) from the
-// JSON metadata.
 func dumpJSON(t *testing.T, img string) []byte {
 	t.Helper()
 	return run(t, nil, cryptsetup, "luksDump", "--dump-json-metadata", img)

@@ -12,8 +12,9 @@ import (
 	"testing"
 )
 
-// ddEnv is a state directory whose etc/ stands in for /etc (the integration
-// binary redirects crypttab, fstab and cryptsetup-keys.d to <state>/etc).
+// ddEnv returns a fresh state directory and its etc/ subdirectory. The
+// integration binary redirects crypttab, fstab and cryptsetup-keys.d to
+// <state>/etc, so etc stands in for /etc.
 func ddEnv(t *testing.T) (state, etc string) {
 	t.Helper()
 	state = t.TempDir()
@@ -102,7 +103,8 @@ func TestDataDiskCaseA(t *testing.T) {
 		t.Error("audit log lacks the step or contains the key")
 	}
 
-	// Again: crypttab is now case B, but the key file exists -> refused.
+	// A second run sees the new crypttab line (case B), but the key file
+	// already exists, so it is refused.
 	o, _, code := runPlain(t, state, "", "datadisk", "auto-unlock", img)
 	if code != 2 || !strings.Contains(o, "already exists") {
 		t.Fatalf("second run: exit %d\n%s", code, o)

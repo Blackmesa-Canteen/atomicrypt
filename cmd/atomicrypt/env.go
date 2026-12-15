@@ -66,8 +66,8 @@ func (h hooks) paths() paths {
 	return p
 }
 
-// inContainer reports whether we run inside a container (toolbox, podman,
-// docker).
+// inContainer reports whether the process runs inside a container (toolbox,
+// podman, docker).
 func inContainer() bool {
 	for _, p := range []string{"/run/.containerenv", "/.dockerenv"} {
 		if _, err := os.Stat(p); err == nil {
@@ -133,7 +133,8 @@ func writableIssues(path string, stat statFunc) []string {
 	return out
 }
 
-// binaryWarnings checks the running executable and all its parents.
+// binaryWarnings reports writableIssues for the running executable (symlinks
+// resolved) and every directory above it.
 func binaryWarnings() []string {
 	exe, err := os.Executable()
 	if err != nil {

@@ -12,7 +12,8 @@ import (
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/sysconf"
 )
 
-// Defaults of the data-disk paths (design §5.5); tests redirect them.
+// Default data-disk paths (design §5.5); the CLI's test hooks replace them
+// with paths under a test directory.
 const (
 	DefaultCrypttab = "/etc/crypttab"
 	DefaultFstab    = "/etc/fstab"

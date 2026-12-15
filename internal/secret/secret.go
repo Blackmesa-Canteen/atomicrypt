@@ -85,7 +85,7 @@ func parseWordList(s string) ([]string, error) {
 	return out, nil
 }
 
-// errRandom never includes secret material.
+// errRandom wraps a crypto/rand failure. It never includes secret material.
 func errRandom(err error) error { return fmt.Errorf("secret: random source: %w", err) }
 
 // sampler draws uniform indices from crypto/rand by rejection sampling.
@@ -140,7 +140,7 @@ func (s *sampler) zero() { Zero(s.buf[:]); s.have = 0 }
 // GenerateLetters returns Length letters from Alphabet, drawn from
 // crypto/rand with uniform distribution (rejection sampling, no modulo
 // bias), without separators. The caller must Zero it after use. It is built
-// directly in a []byte, never a string.
+// directly in a []byte, never a string, which could not be zeroed.
 func GenerateLetters() ([]byte, error) {
 	var s sampler
 	defer s.zero()
@@ -171,7 +171,7 @@ var maxWordLen = func() int {
 // GenerateWords returns WordCount words drawn uniformly and independently
 // (repeats allowed) from the embedded list, joined by single spaces; the
 // spaces are part of the secret. The caller must Zero it after use. It is
-// built directly in a []byte, never a string.
+// built directly in a []byte, never a string, which could not be zeroed.
 func GenerateWords() ([]byte, error) {
 	var s sampler
 	defer s.zero()

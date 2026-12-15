@@ -14,7 +14,8 @@ import (
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/ui"
 )
 
-// openAudit opens the append-only audit log (0600).
+// openAudit opens the append-only audit log and forces mode 0600, also on a
+// file that already existed.
 func openAudit(path string) (*os.File, error) {
 	if err := os.MkdirAll(dirOf(path), 0o700); err != nil {
 		return nil, err
