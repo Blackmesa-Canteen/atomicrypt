@@ -326,3 +326,34 @@ func TestRichConfirmStrayEnter(t *testing.T) {
 		t.Fatal("new passphrase does not unlock")
 	}
 }
+
+// In rich mode the type-back prompt masks the typed text and Tab shows it.
+func TestGenerateTypeBackToggle(t *testing.T) {
+	img := newImage(t, "oldpass")
+	s := startPTY(t, t.TempDir(), "--device", img, "passphrase", "change", "--generate", "--keymap-confirmed", "--yes")
+	secret := s.expect(`\x1b\[1m(`+wordsRE+`)\x1b\[0m`, longWait)[1]
+	s.expect(`Press Tab to show or hide what you type\.`, longWait)
+	s.expect(`Type it back \(try 1 of 3\): `, longWait)
+	if _, err := s.ptmx.WriteString("zz"); err != nil {
+		t.Fatal(err)
+	}
+	s.expect(`\): \*\*`, longWait) // typed text is masked
+	if _, err := s.ptmx.WriteString("\t"); err != nil {
+		t.Fatal(err)
+	}
+	s.expect(`\): zz`, longWait) // Tab showed it
+	// ctrl+u clears the line; Tab after the secret hides it again.
+	if _, err := s.ptmx.WriteString("\x15" + secret + "\t"); err != nil {
+		t.Fatal(err)
+	}
+	s.send("")
+	s.expect(`Confirmed\.`, longWait)
+	answer(s, "oldpass") // current passphrase for luksAddKey
+	answer(s, secret)    // verify step
+	if code := s.wait(longWait); code != 0 {
+		t.Fatalf("exit %d\n%s", code, s.transcript())
+	}
+	if !unlocks(img, secret) {
+		t.Fatal("generated passphrase does not unlock")
+	}
+}

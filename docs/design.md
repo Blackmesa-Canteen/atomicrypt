@@ -118,7 +118,9 @@ atomicrypt never runs the finish or revert itself.
   `[]byte`, never in a `string`, passed on fd 3 via a pipe, cleared after use.
   Display uses a dedicated alternate screen that is cleared on exit; in line
   mode the user is told to clear scrollback, and screen-reader users are
-  warned that the secret will be spoken.
+  warned that the secret will be spoken. When the user types it back, rich
+  mode masks the input with `*` and Tab shows or hides it; line mode reads
+  without echo.
 - Never in argv, environment, files (except the data-disk keyfile itself),
   logs or the intent record.
 - Process: `mlockall(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT)` (a failure only warns), `PR_SET_DUMPABLE=0`,
