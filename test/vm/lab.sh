@@ -42,6 +42,7 @@ die() { echo "lab: $*" >&2; exit 1; }
 
 case "${1:-}" in
 create)
+    mkdir -p "$STATE"
     [[ -f $KEY ]] || ssh-keygen -q -t ed25519 -N '' -C atomicrypt-lab -f "$KEY"
     "${VIRSH[@]}" dominfo "$NAME" >/dev/null 2>&1 && die "$NAME already exists"
     ks=$STATE/ks.cfg
