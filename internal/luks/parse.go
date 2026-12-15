@@ -234,8 +234,9 @@ func has(fields map[string]json.RawMessage, names ...string) bool {
 	return false
 }
 
-// parseTPM2 reads the systemd-tpm2 token fields (systemd 262 spelling, with
-// hyphenated variants accepted where systemd has used them).
+// parseTPM2 reads the systemd-tpm2 token fields in systemd 262's spelling.
+// Some keys are also accepted with the other separator (hyphen or
+// underscore).
 func parseTPM2(f map[string]json.RawMessage) (*TPM2, error) {
 	tp := &TPM2{}
 	var pcrs []int

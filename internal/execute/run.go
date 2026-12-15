@@ -38,7 +38,8 @@ func (o Outcome) String() string {
 	return "outcome(" + strconv.Itoa(int(o)) + ")"
 }
 
-// mutating reports whether a step changes the header (intent is written first).
+// mutating reports whether action a changes the header, so the intent record
+// must be written before it runs (I7).
 func mutating(a plan.Action) bool {
 	switch a {
 	case plan.ActAddPassphrase, plan.ActKillSlot, plan.ActEnrollTPM2, plan.ActEnrollRecovery, plan.ActWipeSlots, plan.ActAddKeyfile, plan.ActFormat:
@@ -164,9 +165,9 @@ func (r *run) result(o Outcome, err error) Result {
 func (r *run) read() (*luks.Volume, error) {
 	v, err := r.e.Read(r.bg, r.p.Device)
 	if errors.Is(err, ErrNoHeader) && r.p.BlankBefore {
-		// Only a plan that starts on a blank device (Check: datadisk
-		// create) accepts "no header"; it compares like the empty Before,
-		// and like nothing else once the format step created a header.
+		// Only a blank-device plan (datadisk create, enforced by
+		// plan.Check) accepts "no header". It reads as an empty volume, so
+		// it equals the plan's empty Before and no state after formatting.
 		v, err = &luks.Volume{Device: r.p.Device}, nil
 	}
 	if err != nil {
@@ -196,7 +197,9 @@ func (r *run) generate(ctx context.Context, st *plan.Step) (aborted bool, err er
 	return false, nil
 }
 
-// step runs one non-generate step with pre/post checks and retries.
+// step runs one step other than ActGenerateSecret, with the I6 checks before
+// and after and up to st.Attempts tries while the header stays unchanged.
+// The bool reports whether the user aborted.
 func (r *run) step(ctx context.Context, idx int, st *plan.Step) (stepStatus, bool, error) {
 	pre, err := r.read()
 	if err != nil {
@@ -389,9 +392,10 @@ func (r *run) writeIntent(in Intent) error {
 	return r.e.Journal.Write(in)
 }
 
-// fail handles a failure that left the header in a known state. Steps from
-// index next on have not taken effect. It clears the intent record only if
-// this run wrote it.
+// fail handles a failure that left the header in a known state; steps from
+// index next on have not taken effect. Past the point of no return it stops
+// (Interrupted). Otherwise it rolls back the completed steps, newest first,
+// and clears the intent record only if this run wrote it.
 func (r *run) fail(next int, aborted bool, cause error) Result {
 	if r.pnr != "" {
 		return r.interrupted(next, cause)
@@ -414,6 +418,9 @@ func (r *run) fail(next int, aborted bool, cause error) Result {
 	return r.result(Failed, cause)
 }
 
+// rollback runs the rollback of step i with the same safeguards as a forward
+// step: I6 check before, intent record, retries while the header is
+// unchanged, and an exact post-state check.
 func (r *run) rollback(i int) error {
 	rb := r.p.Steps[i].Rollback
 	pre, err := r.read()
@@ -461,7 +468,8 @@ func (r *run) rollback(i int) error {
 }
 
 // interruptedOrFailed stops without touching the header after an unexpected
-// state. With no mutation of ours in play there is nothing to resume.
+// state: Failed if no mutation of ours may have taken effect (nothing to
+// resume), else Interrupted.
 func (r *run) interruptedOrFailed(idx int, cause error) Result {
 	if !r.changed {
 		return r.result(Failed, cause)
@@ -515,7 +523,8 @@ func (r *run) intent(idx int, stepID string) Intent {
 		}
 	}
 	if dd := r.p.DataDisk; dd != nil && dd.Append != "" {
-		// Case A: the crypttab line is only added after the last step.
+		// Crypttab case A (design §5.5): the CLI appends the line only
+		// after the last step, so finishing includes appending it.
 		finish = append(finish, "printf '%s\\n' "+shellQuoteLines(dd.Append)+" >> "+shellQuote(dd.Crypttab))
 	}
 	if len(finish) == 0 {

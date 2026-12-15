@@ -14,7 +14,8 @@ import (
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/sysconf"
 )
 
-// Request is one of the request types below.
+// Request is a request Build accepts: PassphraseChange, RecoveryAdd,
+// TPMEnroll, DataDiskAutoUnlock or DataDiskCreate.
 type Request interface{ isRequest() }
 
 // PassphraseChange replaces one human passphrase slot (design §5.2).
@@ -24,7 +25,7 @@ type PassphraseChange struct {
 
 	// KeymapConfirmed: the user confirmed they tested typing the generated
 	// passphrase at the boot prompt although the boot keymap differs from the
-	// desktop layout (I5).
+	// desktop layout or could not be determined (I5).
 	KeymapConfirmed bool
 }
 
@@ -109,8 +110,8 @@ const KeyRemoved = "removed"
 type Expect struct {
 	Added   []luks.SlotKind // multiset of kinds of newly appearing slots
 	Removed []luks.SlotID   // slots that must disappear
-	// Removed may also reference slots added by earlier steps:
-	RemovedNew []string // step IDs whose added slot must disappear
+	// RemovedNew names earlier steps whose added slot must disappear.
+	RemovedNew []string
 
 	// MayRemove are pre-existing slots the step is ALLOWED, not required, to
 	// remove; at most one of them may disappear. systemd-cryptenroll, asked

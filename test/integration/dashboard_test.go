@@ -60,7 +60,7 @@ func TestDashboardActionHandOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.expect(`datadisk auto-unlock`, longWait)
-	if _, err := s.ptmx.WriteString("\r"); err != nil { // passphrase change
+	if _, err := s.ptmx.WriteString("\r"); err != nil { // run the first entry, passphrase change
 		t.Fatal(err)
 	}
 	s.expect(`\x1b\[\?1049l`, longWait)   // left the alternate screen

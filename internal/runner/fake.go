@@ -24,7 +24,7 @@ type Expectation struct {
 	result  Result
 	err     error
 	handler func(Cmd) (Result, error)
-	times   int // remaining uses
+	times   int // calls it serves in total
 	used    int
 }
 

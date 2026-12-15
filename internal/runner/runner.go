@@ -52,7 +52,7 @@ type Runner interface {
 	Run(ctx context.Context, c Cmd) (Result, error)
 }
 
-// Well-known absolute paths. Probe may override them for non-Fedora layouts.
+// Absolute paths of the external programs atomicrypt runs.
 var (
 	Cryptsetup         = "/usr/sbin/cryptsetup"
 	SystemdCryptenroll = "/usr/bin/systemd-cryptenroll"

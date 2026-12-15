@@ -64,7 +64,8 @@ func Build(req Request, v *luks.Volume, f probe.Facts) (*Plan, error) {
 		}
 	}
 	if p.DataDisk != nil {
-		// Shown as "password (file-backed)": its secret is the key file.
+		// The new data-disk slot's secret is the key file; mark it so it is
+		// shown as "password (file-backed)".
 		for i := range after.Slots {
 			if after.Slots[i].ID == p.DataDisk.Slot {
 				after.Slots[i].FileBacked = true
@@ -608,8 +609,8 @@ func choosePCRs(r TPMEnroll, oldTPM []luks.Slot, f probe.Facts) ([]int, error) {
 // Argon2id PIN hashing (--tpm2-with-pin=yes from systemd 262 on): left to
 // itself systemd-cryptenroll sizes the memory cost by the RAM of the
 // enrolling machine (up to half of it), and every boot pays that cost in
-// the initramfs. From argon2CapMinMem of RAM on it is capped at argon2MemCap;
-// smaller machines keep systemd's own (smaller) choice.
+// the initramfs. With at least argon2CapMinMem bytes of RAM it is capped at
+// argon2MemCap; smaller machines keep systemd's own (smaller) choice.
 const (
 	argon2MemCap    = "1G" // 1 GiB; keep the plan text in buildTPM in sync
 	argon2CapMinMem = 4 << 30
@@ -636,8 +637,9 @@ const (
 // choosePinMode picks --tpm2-with-pin. The running systemd-cryptenroll
 // decides what the value means: below 262 only "yes" exists and enrolls a
 // PBKDF2 PIN. From 262 on "yes" means Argon2id, unlockable only by systemd
-// >= 262, so every deployment the user may boot must have it; else "direct"
-// (PBKDF2).
+// >= 262, so the default is "yes" only when every deployment the user may
+// boot is known to have it; else "direct" (PBKDF2). An explicit "yes" is
+// kept, with a warning.
 func choosePinMode(req string, running int, deps []probe.Deployment) (mode, warn string, err error) {
 	if running < minSystemdDirect {
 		if req == "direct" {

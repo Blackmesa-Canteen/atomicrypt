@@ -43,10 +43,10 @@ type Deployment struct {
 	SystemdVersion int      // systemd in that deployment's initramfs; 0 = unknown
 	TPM2Support    Tristate // tpm2 token plugin + tss2 libs present in initramfs
 	Keymap         string   // KEYMAP= in that initramfs' etc/vconsole.conf ("" = none or unknown, see KeymapKnown)
-	// KeymapKnown: the initramfs was inspected, so Keymap is authoritative.
-	// Keymap "" with KeymapKnown means the initramfs has no vconsole.conf or
-	// no KEYMAP= in it: the console uses the kernel's default map ("us").
-	// A non-empty Keymap is known even if KeymapKnown is false.
+	// KeymapKnown means the initramfs was inspected, so Keymap is
+	// authoritative: "" then means no vconsole.conf or no KEYMAP= in it, and
+	// the console uses the kernel's default map ("us"). A non-empty Keymap is
+	// known even if KeymapKnown is false.
 	KeymapKnown bool
 }
 

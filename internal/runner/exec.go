@@ -152,7 +152,7 @@ func (Exec) Run(ctx context.Context, c Cmd) (Result, error) {
 		}
 		pw = w
 		cmd.ExtraFiles = []*os.File{pr} // becomes fd 3 in the child
-		defer pr.Close()                // idempotent; closed right after Start below
+		defer pr.Close()                // for early returns; normally closed right after Start
 	}
 
 	if c.Stdin != StdinNull {

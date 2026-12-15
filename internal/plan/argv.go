@@ -274,7 +274,8 @@ func removalTargets(a Action, args []string) ([]string, error) {
 	return nil, fmt.Errorf("action %s removes nothing", a)
 }
 
-// flagValue returns the value following flag in args ("--key-slot" "3").
+// flagValue returns the argument after flag in args, e.g. "3" for
+// "--key-slot" in [... --key-slot 3 ...].
 func flagValue(args []string, flag string) (string, bool) {
 	for i := 0; i+1 < len(args); i++ {
 		if args[i] == flag {

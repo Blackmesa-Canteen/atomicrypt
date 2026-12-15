@@ -152,9 +152,10 @@ ECHOES = "echoes"  # systemd prompts echo one bullet per typed character
 
 def run_atomicrypt(args, steps, timeout=300):
     """Run atomicrypt over SSH in a PTY and answer prompts STRICTLY IN ORDER.
-    steps: list of (regex, reply). reply is a string, None (just wait for the
-    pattern) or a callable(match) returning a string or None. Returns
-    (exit code, transcript)."""
+    steps: list of (regex, reply[, OPTIONAL][, ECHOES]). reply is a string,
+    None (only wait for the pattern) or a callable(match) returning either.
+    OPTIONAL: the prompt may not appear. ECHOES: see type_with_echo.
+    Returns (exit code, transcript)."""
     child = pexpect.spawn(SSH[0], SSH[1:] + ["-tt", "atomicrypt --accessible " + args],
                           encoding="utf-8", timeout=timeout, codec_errors="replace")
     if os.environ.get("E2E_RAWLOG"):

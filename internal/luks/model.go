@@ -21,7 +21,7 @@ type PinFormat string
 const (
 	PinNone     PinFormat = ""         // token has no PIN
 	PinPBKDF2   PinFormat = "pbkdf2"   // tpm2-pin + tpm2_salt (systemd >= 253)
-	PinArgon2id PinFormat = "argon2id" // + tpm2_argon2id_{memcost,iterations,lanes} (systemd >= 262)
+	PinArgon2id PinFormat = "argon2id" // tpm2-pin + tpm2_salt + tpm2_argon2id_{memcost,iterations,lanes} (systemd >= 262)
 	PinLegacy   PinFormat = "legacy"   // tpm2-pin without salt (pre-253)
 )
 
@@ -70,21 +70,22 @@ type Slot struct {
 	ID     SlotID
 	Kind   SlotKind
 	Token  *Token // nil when no token references the slot
-	Shared bool   // referenced by more than one token (unusual; planner refuses)
+	Shared bool   // referenced by more than one token (unusual; the planner refuses to touch it, I6)
 
 	// Type is the keyslot's "type" field ("luks2" for ordinary keyslots).
 	Type string
-	// Unbound: no digest references the keyslot, so it does not unlock the
-	// volume key (an unbound keyslot, e.g. from cryptsetup --unbound).
+	// Unbound means no digest references the keyslot, so it cannot unlock
+	// the volume key (e.g. a keyslot added with cryptsetup --unbound).
 	Unbound bool
 	// Fingerprint is the hex SHA-256 of the keyslot's JSON object (compacted,
 	// key order as reported). It changes whenever the keyslot is replaced,
 	// even if the ID stays the same.
 	Fingerprint string
 
-	// FileBacked is set by probe (not by Parse) when the slot's secret is
-	// stored in a file referenced from /etc/crypttab (e.g. GNOME Disks'
-	// /etc/luks-keys/<name>). Such a slot may still be the user's passphrase.
+	// FileBacked marks a slot whose secret is stored in a key file named in
+	// /etc/crypttab (e.g. GNOME Disks' /etc/luks-keys/<name>). Such a slot
+	// may still be the user's passphrase. Parse never sets it; only
+	// plan.Build does, on the planned state after a data-disk enrollment.
 	FileBacked bool
 }
 

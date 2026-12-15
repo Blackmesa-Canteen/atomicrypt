@@ -40,11 +40,11 @@ type BlockDev struct {
 }
 
 // CreateTarget is everything `datadisk create` learns about its target. The
-// planner decides on it alone, and immediately before formatting the CLI
-// gathers it again and requires it to be identical.
+// planner decides from it alone; right before formatting, the target is
+// gathered again and must be identical.
 type CreateTarget struct {
 	ID    string   // PathID of DEVICE: "b:MAJ:MIN" for a block device
-	Found bool     // lsblk (or, in test builds, the image hook) reported it
+	Found bool     // lsblk (or, in integration test builds, BlockProber.Fake) reported it
 	Node  BlockDev // the target as reported, with its children
 	// ParentPTType is the partition table type of the disk that holds a
 	// partition target (lsblk reports that type for the partition too).
@@ -52,7 +52,7 @@ type CreateTarget struct {
 	Roots        []BlockDev // the top-level disk(s) whose tree contains the target
 	ByID         []string   // names in /dev/disk/by-id that point to it
 	Wipefs       []string   // signatures from wipefs --no-act --json, "TYPE at OFFSET"
-	Blkid        []string   // KEY=value tags from blkid --probe (nothing found: none)
+	Blkid        []string   // KEY=value tags from blkid --probe; empty when it found nothing
 }
 
 // PathID identifies what path names, following symlinks: "b:MAJ:MIN" for a
@@ -80,12 +80,12 @@ type BlockProber struct {
 	Fake func(path string) (BlockDev, bool)
 }
 
-// lsblkColumns are the columns read for the target's tree. -b reports
-// sizes in bytes.
+// lsblkColumns are the columns read for the target's tree. lsblk runs with
+// -b, so SIZE is in bytes.
 const lsblkColumns = "NAME,KNAME,PATH,MAJ:MIN,TYPE,RO,SIZE,MODEL,SERIAL,PKNAME,MOUNTPOINTS,FSTYPE,PTTYPE,UUID"
 
 // Describe returns the facts about dev. An error means a check could not
-// be made; the caller refuses then.
+// be made, and the caller must refuse.
 func (b BlockProber) Describe(ctx context.Context, dev string) (CreateTarget, error) {
 	var t CreateTarget
 	if dev == "" || strings.HasPrefix(dev, "-") {
@@ -122,6 +122,8 @@ func (b BlockProber) Describe(ctx context.Context, dev string) (CreateTarget, er
 			if err := b.annotate(&root, swaps, rootUUIDs); err != nil {
 				return t, err
 			}
+			// Find the target again in the annotated tree, so Node carries
+			// Holders, Swap and RootLUKS.
 			var parents []BlockDev
 			node, _ := findNode(root, id, &parents)
 			if !t.Found {
@@ -266,8 +268,9 @@ func (b BlockProber) lsblk(ctx context.Context) ([]BlockDev, error) {
 	return ParseLsblk(out)
 }
 
-// findNode returns the first node of the tree under root whose MAJ:MIN is
-// id, and the chain of its ancestors.
+// findNode returns the first node under root (root included) whose PathID
+// "b:MAJ:MIN" is id. On success *parents holds its ancestors, outermost
+// first.
 func findNode(root BlockDev, id string, parents *[]BlockDev) (BlockDev, bool) {
 	if "b:"+root.MajMin == id {
 		return root, true
@@ -282,7 +285,7 @@ func findNode(root BlockDev, id string, parents *[]BlockDev) (BlockDev, bool) {
 	return BlockDev{}, false
 }
 
-// annotate fills holders, swap and root-LUKS marks of every node under n.
+// annotate fills Holders, Swap and RootLUKS of n and every node under it.
 func (b BlockProber) annotate(n *BlockDev, swaps, rootUUIDs map[string]bool) error {
 	if n.Name == "" || strings.ContainsAny(n.Name, "/") || n.Name == "." || n.Name == ".." {
 		return fmt.Errorf("lsblk reported an unusable kernel name %q", n.Name)
@@ -305,8 +308,8 @@ func (b BlockProber) annotate(n *BlockDev, swaps, rootUUIDs map[string]bool) err
 }
 
 // swapIDs returns the PathIDs of the active swap areas in /proc/swaps.
-// An entry that cannot be stat'ed is skipped: it cannot name the target,
-// which exists.
+// An entry that cannot be stat'ed is skipped: the target has already been
+// stat'ed, so such an entry cannot be the target.
 func (b BlockProber) swapIDs() (map[string]bool, error) {
 	data, err := fs.ReadFile(b.FS, "proc/swaps")
 	if err != nil {
@@ -316,7 +319,7 @@ func (b BlockProber) swapIDs() (map[string]bool, error) {
 	for i, line := range strings.Split(string(data), "\n") {
 		f := strings.Fields(line)
 		if i == 0 || len(f) == 0 {
-			continue // header
+			continue // the header line, or an empty line
 		}
 		if id, err := b.ID(unescapeOctal(f[0])); err == nil {
 			ids[id] = true

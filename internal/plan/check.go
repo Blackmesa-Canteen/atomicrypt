@@ -554,8 +554,8 @@ func (s *sim) prove(st *Step, args []string, afterAdd bool) error {
 		}
 		id = n
 	default:
-		// "Some existing human slot": the program accepted a typed
-		// passphrase or recovery key, we do not know which.
+		// No slot named: systemd-cryptenroll accepted some typed
+		// passphrase or recovery key, but we do not know which slot.
 		if st.Action != ActEnrollRecovery && st.Action != ActEnrollTPM2 {
 			return errors.New("an unspecific human proof is only possible for enroll steps")
 		}
@@ -638,7 +638,8 @@ func (s *sim) checkExcept(st *Step, ids []luks.SlotID) error {
 		}
 		gone = append(gone, id)
 	}
-	// At run time at most one of them is gone.
+	// At run time at most one of them is gone, so check the filtered argv
+	// for each one on its own.
 	for _, g := range gone {
 		args, removed, skip, err := ExceptRemoved(st, []luks.SlotID{g})
 		if err != nil {
@@ -710,7 +711,8 @@ func (s *sim) mayRemove(st *Step, args []string) error {
 	return nil
 }
 
-// remove applies a removal by a main (non-rollback) step.
+// remove checks a removal by a main (non-rollback) step against I3, I4, I6
+// and I7, then applies it.
 func (s *sim) remove(st *Step, ids []luks.SlotID) error {
 	humanRemoved := false
 	for _, id := range ids {

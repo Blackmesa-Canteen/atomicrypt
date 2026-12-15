@@ -542,7 +542,7 @@ func (g *gatherer) fillFromImage(d *Deployment, rel string) {
 	img := "/" + rel
 	out, ok := g.out(runner.Lsinitrd, img)
 	if !ok {
-		return // nothing is known about this initramfs
+		return
 	}
 	d.TPM2Support = No
 	if strings.Contains(out, "libcryptsetup-token-systemd-tpm2.so") && strings.Contains(out, "libtss2-esys") {

@@ -81,7 +81,7 @@ func TestWordList(t *testing.T) {
 		}
 		seen[w] = true
 	}
-	// Bits per word must give at least 78 bits in total.
+	// WordCount words from this list must give at least 78 bits.
 	if bits := float64(WordCount) * math.Log2(float64(len(words))); bits < 78 {
 		t.Fatalf("only %.1f bits", bits)
 	}
@@ -158,7 +158,7 @@ func TestDistribution(t *testing.T) {
 			counts[string(c)]++
 		}
 	}
-	// 16 degrees of freedom: p=0.999999 is about 45; use a loose bound.
+	// 16 degrees of freedom: a uniform source exceeds 60 with p ≈ 5e-7.
 	chiSquare(t, counts, len(Alphabet), 60)
 }
 
@@ -230,6 +230,8 @@ func TestHardenHelper(t *testing.T) {
 	}
 }
 
+// TestHarden runs Harden in a child test process because it changes
+// process-wide state (umask, core limit, mlockall).
 func TestHarden(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHardenHelper$", "-test.v")
 	cmd.Env = append(os.Environ(), hardenEnv+"=1")

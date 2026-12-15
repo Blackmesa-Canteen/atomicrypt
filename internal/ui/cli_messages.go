@@ -66,7 +66,8 @@ const (
 	MsgVersionFmt      = "atomicrypt %s"
 )
 
-// MsgDeviceLine formats one candidate device of candidate devices for an error message.
+// MsgDeviceLine formats one candidate device as an indented line of an
+// error message. The data-disk picker also uses it, trimmed, as an option.
 func MsgDeviceLine(path, uuid, mapper string, root bool) string {
 	var extra []string
 	if uuid != "" {

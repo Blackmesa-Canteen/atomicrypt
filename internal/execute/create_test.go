@@ -93,8 +93,8 @@ func TestCreateRunGenerated(t *testing.T) {
 	}
 }
 
-// interrupted requires the run to stop with exit 4's outcome and the
-// intent record kept with the start-over advice.
+// interrupted fails the test unless the run ended Interrupted (exit 4) and
+// kept the intent record, with the start-over advice as its revert command.
 func interrupted(t *testing.T, e *env, res Result, step string) {
 	t.Helper()
 	if res.Outcome != Interrupted {

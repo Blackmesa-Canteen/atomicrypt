@@ -24,8 +24,8 @@ func devNull(t *testing.T) *os.File {
 	return f
 }
 
-// Without a terminal, `atomicrypt` alone prints the help as before: no
-// environment checks (so no root needed), exit 0.
+// Without a terminal, `atomicrypt` with no subcommand prints the help and
+// exits 0, skipping the environment checks (so no root needed).
 func TestNoSubcommandWithoutTTYPrintsHelp(t *testing.T) {
 	for _, args := range [][]string{nil, {"--accessible"}} {
 		var out, errb bytes.Buffer
@@ -134,8 +134,8 @@ func TestDashboardActionCommand(t *testing.T) {
 	}
 }
 
-// The screen is cleared and the command named before the action reads the
-// disks, which can take seconds without output.
+// The screen is cleared and the equivalent command printed before the action
+// reads the disks, which can take seconds without output.
 func TestDashboardActionStartsOnClearedScreen(t *testing.T) {
 	var got []plan.Request
 	a := capturingApp(t, &got)

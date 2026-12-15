@@ -67,7 +67,7 @@ func (a *app) dashboard(ctx context.Context) error {
 // seconds before its first output; without the clear, the previous action's
 // output would stay on screen and look like the result of this one.
 func (a *app) startAction(ctx context.Context, res tui.Result) error {
-	// Per-run state, as a fresh process would have it.
+	// Reset per-run state to what a fresh process would start with.
 	a.device, a.genStyle, a.ui.SecretStyle = res.Device, "", ""
 	a.ui.BeginAction(a.actionCommand(res.Action))
 	return a.runAction(ctx, res.Action)

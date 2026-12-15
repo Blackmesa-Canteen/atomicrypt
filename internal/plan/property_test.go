@@ -601,9 +601,8 @@ func checkModel(t *rapid.T, p *Plan) {
 	for _, s := range p.Before.Slots {
 		before[s.ID] = s
 	}
-	// What each earlier step added: placeholder value -> symbolic slot.
-	addedKind := map[string]luks.SlotKind{}
-	addedID := map[string]string{} // step ID -> literal ID when planned
+	addedKind := map[string]luks.SlotKind{} // step ID -> kind of the slot it added
+	addedID := map[string]string{}          // step ID -> literal ID when planned
 	// norm maps an argv slot value to a symbolic slot: "slot:N" for literal
 	// IDs, "new:X" for the slot added by step X.
 	norm := func(a string) string {

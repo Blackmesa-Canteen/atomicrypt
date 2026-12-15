@@ -350,8 +350,8 @@ func wrap(s string, w int) []string {
 }
 
 // box draws lines in a bordered pane of exactly w×h cells. Long lines are
-// wrapped. When the lines do not fit, the window follows line focus and the
-// last visible line is the more marker.
+// wrapped. When the lines do not fit, the visible window keeps line focus in
+// view and its last row is replaced by the more marker.
 func box(lines []line, focus, w, h int, more string) string {
 	iw, ih := max(w-2, 1), max(h-2, 1)
 	var all []line

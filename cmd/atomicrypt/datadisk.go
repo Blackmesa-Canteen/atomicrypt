@@ -214,15 +214,17 @@ func (a *app) dataDiskRequest(dev string, disk probe.LUKSDevice, vol *luks.Volum
 		return req, snap, failed(err)
 	}
 	if kf, ok := plan.KeyfilePath(a.paths.keysDir, req.Crypttab.Name); ok {
-		// Anything at the path, or a path that cannot be checked, counts.
+		// Anything at the key file path, or an Lstat error other than
+		// "not exist", counts as an existing key file.
 		_, err := os.Lstat(kf)
 		req.KeyfileExists = !errors.Is(err, fs.ErrNotExist)
 	}
 	return req, snap, nil
 }
 
-// relabel runs restorecon on path when it is installed and the path is
-// really under /etc. Its failure is a warning: the content is in place.
+// relabel runs restorecon on path when restorecon is installed and the path
+// is really under /etc (not redirected by test hooks). Callers treat its
+// failure as a warning: the content is already in place.
 func (a *app) relabel(ctx context.Context, path string) error {
 	if !a.paths.relabel {
 		return nil
@@ -299,7 +301,8 @@ func (a *app) autoUnlock(ctx context.Context, pos string) error {
 		return failed(fmt.Errorf(ui.MsgKeyfileWrite, dd.Keyfile, err))
 	}
 	if dd.CreateKeysDir && !createdDir {
-		// It appeared after the plan was made, so it was never inspected.
+		// The key directory appeared after the plan was made, so
+		// InspectKeysDir never checked its owner and mode.
 		return failed(fmt.Errorf(ui.MsgKeyfileWrite, dd.Keyfile, fmt.Errorf("%s appeared after the plan was made", dd.KeysDir)))
 	}
 	if createdDir {
@@ -325,8 +328,8 @@ func (a *app) autoUnlock(ctx context.Context, pos string) error {
 	switch res.Outcome {
 	case execute.Done:
 	case execute.Interrupted:
-		// The slot may exist: keep the key file so the state stays
-		// consistent; the intent record's revert command names both.
+		// The new keyslot may exist, so keep the key file that opens it;
+		// the intent record's revert command names both slot and file.
 		a.ui.Outcome(res.Outcome, res.Err, res.Final)
 		a.ui.KeyfileKept(dd.Keyfile)
 		return &exitErr{code: exitInterrupted}

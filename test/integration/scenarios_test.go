@@ -55,8 +55,9 @@ const (
 	lettersRE = `[bcdefghjknprstuvx]{4}(?: [bcdefghjknprstuvx]{4}){6}`
 )
 
-// generateFlow runs `passphrase change <genArgs>` and returns the passphrase
-// to type (words as shown, letters without spaces).
+// generateFlow runs `passphrase change <genArg>` end to end and checks that
+// only the generated passphrase unlocks afterwards. Letters are typed back
+// without the spaces shown.
 func generateFlow(t *testing.T, genArg, shownRE string, letters bool) {
 	img := newImage(t, "oldpass")
 	state := t.TempDir()
