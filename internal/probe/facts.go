@@ -5,7 +5,6 @@ package probe
 
 import (
 	"context"
-	"errors"
 	"os"
 
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/runner"
@@ -95,9 +94,6 @@ const (
 	KeymapFromCmdline  = "cmdline"       // rd.vconsole.keymap= / vconsole.keymap= on /proc/cmdline
 	KeymapFromVconsole = "vconsole.conf" // /etc/vconsole.conf of the running system
 )
-
-// ErrNotImplemented marks contract stubs that are still being implemented.
-var ErrNotImplemented = errors.New("not implemented")
 
 // Gather collects Facts using r for every external command and the real root
 // file system for file reads. Missing optional tools degrade facts to

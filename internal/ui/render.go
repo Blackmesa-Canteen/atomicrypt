@@ -440,7 +440,11 @@ func (u *UI) DryRun() { u.println(msgDryRun) }
 // Aborted prints the abort notice.
 func (u *UI) Aborted() { u.println(msgAborted) }
 
-// NoIntent / IntentCleared / IntentKept are the resume messages.
-func (u *UI) NoIntent()      { u.println(msgResumeNone) }
+// NoIntent tells `resume` that there is no intent record.
+func (u *UI) NoIntent() { u.println(msgResumeNone) }
+
+// IntentCleared confirms that `resume --clear` removed the intent record.
 func (u *UI) IntentCleared() { u.println(msgResumeCleared) }
-func (u *UI) IntentKept()    { u.println(msgResumeKeep) }
+
+// IntentKept tells `resume --clear` that the intent record was kept.
+func (u *UI) IntentKept() { u.println(msgResumeKeep) }

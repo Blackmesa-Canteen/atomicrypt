@@ -293,8 +293,8 @@ func TestRunFaultInjection(t *testing.T) {
 				}
 			})
 		}
-		// Rollback failures of non-mutating steps are covered above; failing
-		// verify steps also exercise this path for every flow.
+		// With fewer than two steps no step has an earlier one to roll back,
+		// and the rollback cases above would never run.
 		if len(steps) < 2 {
 			t.Fatalf("%s: unexpectedly short plan", f.name)
 		}
