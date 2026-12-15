@@ -379,6 +379,10 @@ def sha(path):
 
 
 def mapper_active(name):
+    # SSH can be up before a data disk unlocks: trying a key file against each
+    # Argon2id keyslot takes ~3 s in the lab VM. Wait for boot to finish
+    # (the lab reports "degraded", hence check=False).
+    ssh("systemctl is-system-running --wait", check=False, timeout=300)
     return ssh(f"test -b /dev/mapper/{name}", check=False).returncode == 0
 
 
