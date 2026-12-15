@@ -119,3 +119,37 @@ func TestDashboardResumeIsReadOnly(t *testing.T) {
 		t.Error("read-only resume took the run lock")
 	}
 }
+
+func TestDashboardActionCommand(t *testing.T) {
+	a := &app{device: "/dev/x"}
+	if got := a.actionCommand(tui.ActPassphraseGenerate); got != "atomicrypt passphrase change --generate --device /dev/x" {
+		t.Errorf("got %q", got)
+	}
+	a.dryRun, a.yes = true, true
+	if got := a.actionCommand(tui.ActAutoUnlock); got != "atomicrypt datadisk auto-unlock --device /dev/x --dry-run --yes" {
+		t.Errorf("got %q", got)
+	}
+	if got := a.actionCommand(tui.ActResume); got != "atomicrypt resume" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// The screen is cleared and the command named before the action reads the
+// disks, which can take seconds without output.
+func TestDashboardActionStartsOnClearedScreen(t *testing.T) {
+	var got []plan.Request
+	a := capturingApp(t, &got)
+	var out bytes.Buffer
+	a.ui = ui.New(a.in, &out, true)
+	var before string
+	a.mutateFn = func(context.Context, plan.Request) error {
+		before = out.String()
+		return nil
+	}
+	if err := a.startAction(context.Background(), tui.Result{Outcome: tui.RunAction, Action: tui.ActTPMEnroll, Device: "/dev/sys"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(before, "\x1b[2J\x1b[H") || !strings.Contains(before, "Running: atomicrypt tpm enroll --device /dev/sys") {
+		t.Errorf("output before the action ran: %q", before)
+	}
+}

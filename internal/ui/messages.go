@@ -28,6 +28,7 @@ const (
 	msgSecretLettersOnly = "Type the letters only - no spaces or dashes. This is exactly what you will type at the boot prompt."
 	msgSecretBack        = "Then type it back below to prove you copied it correctly (input is hidden)."
 	msgSecretPrompt      = "Type it back (try %d of %d): "
+	msgSecretToggle      = "Press Tab to show or hide what you type."
 	msgSecretMismatch    = "That does not match what is shown. Check your notes."
 	msgSecretConfirmed   = "Confirmed. The passphrase was copied correctly."
 	msgSecretTooMany     = "the passphrase was not typed back correctly"

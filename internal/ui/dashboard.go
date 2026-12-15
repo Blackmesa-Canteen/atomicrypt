@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/status"
@@ -26,6 +27,8 @@ const (
 	MsgDashHelpTitle  = "Help"
 	MsgDashSelected   = "> "
 	MsgDashReturn     = "Press Enter to return to the dashboard."
+	MsgDashRunning    = "Running: %s"
+	MsgDashReading    = "Reading the disks and their status..."
 )
 
 // MsgDashHelp is the text of the `?` help view.
@@ -67,6 +70,23 @@ func VolumeStatusText(r status.Report, i int) string {
 	var b strings.Builder
 	(&UI{Out: &b}).RenderVolumeStatus(r, i)
 	return b.String()
+}
+
+// BeginAction clears the screen and prints the command line a dashboard
+// action runs, followed by MsgDashReading.
+func (u *UI) BeginAction(cmdline string) {
+	u.printf("%s%s\n%s\n", clearScreen, u.bold(fmt.Sprintf(MsgDashRunning, cmdline)), MsgDashReading)
+}
+
+// Reading prints MsgDashReading. In rich mode the returned function erases
+// it again.
+func (u *UI) Reading() (done func()) {
+	if !u.Rich {
+		u.println(MsgDashReading)
+		return func() {}
+	}
+	u.printf("%s", MsgDashReading)
+	return func() { u.printf("\r%s", eraseLine) }
 }
 
 // WaitEnter prints the return prompt and waits for a line on the input.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/ui"
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/ui/tui"
@@ -21,13 +22,16 @@ func (a *app) wantDashboard() bool {
 
 // dashboard shows the full-screen view until the user quits. A chosen
 // action leaves the alternate screen and runs exactly as its subcommand
-// would on the selected device; then the user presses Enter and the view
-// returns with freshly read state. The dashboard itself only reads.
+// would on the selected device (startAction); then the user presses Enter
+// and the view returns with freshly read state. The dashboard itself only
+// reads.
 func (a *app) dashboard(ctx context.Context) error {
 	flagDevice := a.device
 	for {
 		a.device = flagDevice
+		reading := a.ui.Reading()
 		rep, err := a.collectStatus(ctx)
+		reading()
 		if err != nil {
 			return err
 		}
@@ -41,9 +45,7 @@ func (a *app) dashboard(ctx context.Context) error {
 		case tui.Refresh:
 			continue
 		}
-		// Per-run state, as a fresh process would have it.
-		a.device, a.genStyle, a.ui.SecretStyle = res.Device, "", ""
-		err = a.runAction(ctx, res.Action)
+		err = a.startAction(ctx, res)
 		if ctx.Err() != nil { // interrupted or terminated: stop here
 			if err == nil {
 				err = failed(ctx.Err())
@@ -58,6 +60,36 @@ func (a *app) dashboard(ctx context.Context) error {
 			return failed(err)
 		}
 	}
+}
+
+// startAction runs the action picked in the dashboard on a cleared screen,
+// under the equivalent command line. The action probes the disks for
+// seconds before its first output; without the clear, the previous action's
+// output would stay on screen and look like the result of this one.
+func (a *app) startAction(ctx context.Context, res tui.Result) error {
+	// Per-run state, as a fresh process would have it.
+	a.device, a.genStyle, a.ui.SecretStyle = res.Device, "", ""
+	a.ui.BeginAction(a.actionCommand(res.Action))
+	return a.runAction(ctx, res.Action)
+}
+
+// actionCommand is the CLI command line equivalent to running act from the
+// dashboard.
+func (a *app) actionCommand(act tui.Action) string {
+	parts := []string{"atomicrypt", act.Command()}
+	if act == tui.ActResume { // resume uses neither the device nor these flags
+		return strings.Join(parts, " ")
+	}
+	if a.device != "" {
+		parts = append(parts, "--device", a.device)
+	}
+	if a.dryRun {
+		parts = append(parts, "--dry-run")
+	}
+	if a.yes {
+		parts = append(parts, "--yes")
+	}
+	return strings.Join(parts, " ")
 }
 
 // runAction runs the subcommand flow behind a dashboard action, with the

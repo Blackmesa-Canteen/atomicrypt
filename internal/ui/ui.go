@@ -18,11 +18,12 @@ import (
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/secret"
 )
 
-// Terminal control sequences used by the rich secret display.
+// Terminal control sequences.
 const (
 	altScreenOn  = "\x1b[?1049h"
 	altScreenOff = "\x1b[?1049l"
 	clearScreen  = "\x1b[2J\x1b[H"
+	eraseLine    = "\x1b[2K"
 	bold         = "\x1b[1m"
 	reset        = "\x1b[0m"
 )
@@ -152,11 +153,24 @@ func (u *UI) secretScreen(ctx context.Context, label string, secret []byte) erro
 	return u.typeBack(ctx, secret)
 }
 
-// typeBack reads the secret back (hidden) and compares in constant time.
+// typeBack reads the secret back and compares in constant time. Rich mode
+// on a terminal masks the input and Tab shows or hides it (readToggle).
+// Line mode reads without echo: a screen reader would speak shown input.
 func (u *UI) typeBack(ctx context.Context, secret []byte) error {
+	toggle := u.Rich && IsTerminal(u.In)
+	if toggle {
+		u.println(msgSecretToggle)
+	}
 	for try := 1; try <= MaxSecretTries; try++ {
-		u.printf(msgSecretPrompt, try, MaxSecretTries)
-		got, err := readHidden(ctx, u.In)
+		prompt := fmt.Sprintf(msgSecretPrompt, try, MaxSecretTries)
+		var got []byte
+		var err error
+		if toggle {
+			got, err = readToggle(ctx, u.In, u.Out, prompt)
+		} else {
+			u.printf("%s", prompt)
+			got, err = readHidden(ctx, u.In)
+		}
 		u.println("")
 		if err != nil {
 			zero(got)

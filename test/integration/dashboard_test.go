@@ -48,9 +48,9 @@ func lflag(t *testing.T, s *session) uint32 {
 }
 
 // TestDashboardActionHandOff picks `passphrase change` for an image file in
-// the dashboard with --dry-run: the CLI flow runs in the normal terminal
-// (plan, dry-run notice), Enter returns to the dashboard, q quits. Nothing
-// is changed.
+// the dashboard with --dry-run: the CLI flow runs in the normal terminal,
+// on a cleared screen under the command it runs (plan, dry-run notice);
+// Enter returns to the dashboard, q quits. Nothing is changed.
 func TestDashboardActionHandOff(t *testing.T) {
 	img := newImage(t, "oldpass")
 	before := dumpJSON(t, img)
@@ -63,7 +63,9 @@ func TestDashboardActionHandOff(t *testing.T) {
 	if _, err := s.ptmx.WriteString("\r"); err != nil { // passphrase change
 		t.Fatal(err)
 	}
-	s.expect(`\x1b\[\?1049l`, longWait) // left the alternate screen
+	s.expect(`\x1b\[\?1049l`, longWait)   // left the alternate screen
+	s.expect(`\x1b\[2J\x1b\[H`, longWait) // cleared it
+	s.expect(`Running: atomicrypt passphrase change --device `+regexp.QuoteMeta(img)+` --dry-run`, longWait)
 	s.expect(`Plan: passphrase-change on `+regexp.QuoteMeta(img), longWait)
 	s.expect(`Dry run: nothing was changed\.`, longWait)
 	s.expect(`Press Enter to return to the dashboard\.`, longWait)

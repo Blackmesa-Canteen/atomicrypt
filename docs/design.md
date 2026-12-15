@@ -118,7 +118,9 @@ atomicrypt never runs the finish or revert itself.
   `[]byte`, never in a `string`, passed on fd 3 via a pipe, cleared after use.
   Display uses a dedicated alternate screen that is cleared on exit; in line
   mode the user is told to clear scrollback, and screen-reader users are
-  warned that the secret will be spoken.
+  warned that the secret will be spoken. When the user types it back, rich
+  mode masks the input with `*` and Tab shows or hides it; line mode reads
+  without echo.
 - Never in argv, environment, files (except the data-disk keyfile itself),
   logs or the intent record.
 - Process: `mlockall(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT)` (a failure only warns), `PR_SET_DUMPABLE=0`,
@@ -429,10 +431,13 @@ A thin full-screen view over the same engine; it adds no safety logic.
   volume (system disk: passphrase change, passphrase change --generate,
   recovery add, tpm enroll, tpm change-pin; data disk: passphrase change,
   passphrase change --generate, datadisk auto-unlock). Choosing one leaves the
-  alternate screen and runs exactly the CLI flow (`mutate`: plan, confirm,
-  external prompts on the raw TTY). After it ends the user presses Enter and
-  the dashboard returns with freshly read state. While an intent record is
-  pending, the menu offers only `resume`.
+  alternate screen, clears the screen, prints the equivalent command line and
+  runs exactly the CLI flow (`mutate`: plan, confirm, external prompts on the
+  raw TTY). Clearing matters: the flow probes the disks for seconds before it
+  prints anything, and the output of the previous action must not look like
+  its result. After it ends the user presses Enter and the dashboard returns
+  with freshly read state; a line says the disks are being read meanwhile.
+  While an intent record is pending, the menu offers only `resume`.
 - **Read-only until an action is chosen.** The dashboard itself runs only the
   probes `status` runs.
 - Not in v0.2: mouse, themes, configuration, editing secrets inside the TUI.
