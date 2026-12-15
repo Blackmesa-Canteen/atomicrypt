@@ -53,6 +53,12 @@ func (a Action) label() (cmd, desc string) {
 	return "?", ""
 }
 
+// Command is the subcommand the action runs, as typed after `atomicrypt`.
+func (a Action) Command() string {
+	c, _ := a.label()
+	return c
+}
+
 // Actions lists what the menu offers for a volume: only resume while an
 // intent record is pending, else the commands that apply to a system disk
 // or a data disk. Whether an action can really run is the planner's call.

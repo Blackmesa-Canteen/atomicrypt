@@ -18,11 +18,12 @@ import (
 	"github.com/Blackmesa-Canteen/atomicrypt/internal/secret"
 )
 
-// Terminal control sequences used by the rich secret display.
+// Terminal control sequences.
 const (
 	altScreenOn  = "\x1b[?1049h"
 	altScreenOff = "\x1b[?1049l"
 	clearScreen  = "\x1b[2J\x1b[H"
+	eraseLine    = "\x1b[2K"
 	bold         = "\x1b[1m"
 	reset        = "\x1b[0m"
 )
